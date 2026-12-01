@@ -335,7 +335,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.Multiple(() => {
                 Assert.That(result.Value<Boolean>("ok"),  Is.False);
-                Assert.That(Steps(result),                Does.Contain("error: 'bootNotification' is nothing a connection test asks in OCPP: it is 'heartbeat', which it is where nothing is said, or 'none'."));
+                Assert.That(Steps(result),                Does.Contain("error: 'bootNotification' is nothing a connection test asks: it is 'probe' - what the protocol of the connection asks, the Heartbeat of OCPP -, which it is where nothing is said, or 'none'."));
                 Assert.That(backEnd!.Received,            Is.Empty,  "It was connected to all the same.");
             });
 
