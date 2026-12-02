@@ -105,7 +105,10 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// The station connected to the primary and to the second back end, and
         /// registered with both.
         /// </summary>
-        private async Task ConnectedToBoth(String Version)
+        /// <param name="RightsOfTheSecond">The rights of the second back end before the station starts - its role's preset where null.</param>
+        private async Task ConnectedToBoth(String   Version,
+                                           JToken?  RightsOfTheSecond   = null,
+                                           String?  RoleOfTheSecond     = null)
         {
 
             Assert.That(station!.Connections.TryAddConnection(I18NString.Create($"The CSMS, OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{primary!.Port}/cs001"), "CSMS", true, null, null,
@@ -118,6 +121,10 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             secondId = secondConnection!;
 
+            if (RightsOfTheSecond is not null || RoleOfTheSecond is not null)
+                Assert.That(station.Connections.TryUpdatePeer(SecondPeer.Id, null, null, RoleOfTheSecond, null, RightsOfTheSecond, out error),
+                            Is.True, error);
+
             var started = station = await TestStations.Booted(station, directory);
 
             Assert.That(await Within(() => started.OutboundConnections[primaryId!].StartsWith("Connected", StringComparison.Ordinal) &&
@@ -127,8 +134,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                         Is.True,
                         "the station did not get connected to and registered with both back ends");
 
-            Assert.That(started.Connections.PeerOf(secondId)?.Role, Is.EqualTo(PeerRole.Observer),
-                        "the second back end is no observer");
+            if (RoleOfTheSecond is null)
+                Assert.That(started.Connections.PeerOf(secondId)?.Role, Is.EqualTo(PeerRole.Observer),
+                            "the second back end is no observer");
 
         }
 
@@ -263,6 +271,224 @@ namespace cloud.charging.open.ChargingStation.Tests
                                       "reset-1");
 
             Assert.That(IsSecurityError(answer), Is.True, $"the reset of a secondary was answered: {answer}");
+
+        }
+
+        #endregion
+
+        #region ADataTransfer_IsAllowedForTheVendorsOfItsPeer(Version)
+
+        /// <summary>
+        /// A peer whose rights name the DataTransfer of one vendor is answered
+        /// that vendor's, and refused another's with a SecurityError
+        /// (Node-Connections-Concept.md, section 3.6.5, point 4).
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ADataTransfer_IsAllowedForTheVendorsOfItsPeer(String Version)
+        {
+
+            await ConnectedToBoth(Version);
+
+            Assert.That(station!.Connections.TryUpdatePeer(SecondPeer.Id, null, null, null, null,
+                                                          new JObject(new JProperty("inbound",  new JArray("DataTransfer:com.vendor")),
+                                                                      new JProperty("outbound", new JArray("*:read"))),
+                                                          out var error),
+                        Is.True, error);
+
+            var itsVendor  = await Answer(second!, """[2,"data-1","DataTransfer",{"vendorId":"com.vendor","messageId":"hello","data":"x"}]""", "data-1");
+            var another    = await Answer(second!, """[2,"data-2","DataTransfer",{"vendorId":"org.other","messageId":"hello","data":"x"}]""",  "data-2");
+
+            Assert.Multiple(() => {
+                Assert.That(itsVendor?[0]?.Value<Int32>(), Is.EqualTo(3),  $"the DataTransfer of its vendor was not answered: {itsVendor}");
+                Assert.That(IsSecurityError(another),      Is.True,        $"the DataTransfer of another vendor was answered: {another}");
+            });
+
+        }
+
+        #endregion
+
+        #region WhatAPeerIsTold_IsWhatItsPresetAllows(Version, Preset, IsToldOfItsEVSEs)
+
+        /// <summary>
+        /// Outbound, per preset: once a back end accepted the station, it is
+        /// told how the EVSEs stand - a StatusNotification ("state:read") - where
+        /// its preset allows it, and not otherwise; the primary is told either way.
+        /// </summary>
+        [TestCase("2.1", "peer.observer",       true)]
+        [TestCase("1.6", "peer.observer",       true)]
+        [TestCase("2.1", "peer.successor",      true)]
+        [TestCase("1.6", "peer.successor",      true)]
+        [TestCase("2.1", "peer.energyManager",  true)]
+        [TestCase("1.6", "peer.energyManager",  true)]
+        [TestCase("2.1", "peer.service",        false)]
+        [TestCase("1.6", "peer.service",        false)]
+        public async Task WhatAPeerIsTold_IsWhatItsPresetAllows(String Version, String Preset, Boolean IsToldOfItsEVSEs)
+        {
+
+            await ConnectedToBoth(Version, new JValue(Preset));
+
+            Assert.That(await Within(() => primary!.Requests("StatusNotification").Length > 0), Is.True,
+                        "the primary was not told how the EVSEs stand");
+
+            if (IsToldOfItsEVSEs)
+                Assert.That(await Within(() => second!.Requests("StatusNotification").Length > 0), Is.True,
+                            $"a back end of '{Preset}' was not told how the EVSEs stand");
+
+            else
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1));
+                Assert.That(second!.Requests("StatusNotification"), Is.Empty,
+                            $"a back end of '{Preset}' was told how the EVSEs stand");
+            }
+
+        }
+
+        #endregion
+
+        #region WhatAPeerMayAsk_IsWhatItsPresetAllows(Version, Preset, Allowed, Refused)
+
+        /// <summary>
+        /// Inbound, per preset: one request it may ask, answered, and one it may
+        /// not, refused with a SecurityError.
+        /// </summary>
+        [TestCase("2.1", "peer.successor",  "GetBaseReport", "RequestStartTransaction")]
+        [TestCase("1.6", "peer.successor",  "GetConfiguration", "RemoteStartTransaction")]
+        [TestCase("2.1", "peer.service",    "GetBaseReport", "SetVariables")]
+        [TestCase("1.6", "peer.service",    "GetConfiguration", "ChangeConfiguration")]
+        [TestCase("2.1", "peer.energyManager", "GetCompositeSchedule", "GetBaseReport")]
+        [TestCase("1.6", "peer.energyManager", "GetCompositeSchedule", "GetConfiguration")]
+        public async Task WhatAPeerMayAsk_IsWhatItsPresetAllows(String Version, String Preset, String Allowed, String Refused)
+        {
+
+            await ConnectedToBoth(Version, new JValue(Preset));
+
+            static String RequestOf(String Version, String Action, String Id)
+                => Action switch {
+                       "GetBaseReport"            => $$$"""[2,"{{{Id}}}","GetBaseReport",{"requestId":7,"reportBase":"ConfigurationInventory"}]""",
+                       "GetConfiguration"         => $$$"""[2,"{{{Id}}}","GetConfiguration",{}]""",
+                       "GetCompositeSchedule"     => Version == "1.6"
+                                                         ? $$$"""[2,"{{{Id}}}","GetCompositeSchedule",{"connectorId":1,"duration":60}]"""
+                                                         : $$$"""[2,"{{{Id}}}","GetCompositeSchedule",{"evseId":1,"duration":60}]""",
+                       "RequestStartTransaction"  => $$$"""[2,"{{{Id}}}","RequestStartTransaction",{"remoteStartId":1,"idToken":{"idToken":"A","type":"ISO14443"}}]""",
+                       "RemoteStartTransaction"   => $$$"""[2,"{{{Id}}}","RemoteStartTransaction",{"idTag":"A"}]""",
+                       "SetVariables"             => $$$"""[2,"{{{Id}}}","SetVariables",{"setVariableData":[{"attributeValue":"x","component":{"name":"ClockCtrlr"},"variable":{"name":"TimeSource"}}]}]""",
+                       "ChangeConfiguration"      => $$$"""[2,"{{{Id}}}","ChangeConfiguration",{"key":"HeartbeatInterval","value":"60"}]""",
+                       _                          => throw new ArgumentException(Action)
+                   };
+
+            var allowed  = await Answer(second!, RequestOf(Version, Allowed, "allowed-1"), "allowed-1");
+            var refused  = await Answer(second!, RequestOf(Version, Refused, "refused-1"), "refused-1");
+
+            Assert.Multiple(() => {
+                Assert.That(allowed,                   Is.Not.Null,  $"{Allowed} of '{Preset}' was not answered");
+                Assert.That(IsSecurityError(allowed),  Is.False,     $"{Allowed} of '{Preset}' was refused: {allowed}");
+                Assert.That(IsSecurityError(refused),  Is.True,      $"{Refused} of '{Preset}' was not refused: {refused}");
+            });
+
+        }
+
+        #endregion
+
+        #region ASuccessor_InstallsACSMSRootCA_AndNoOtherCertificate(Version)
+
+        /// <summary>
+        /// A successor installs a root CA of a CSMS - whichever, its own or not
+        /// (Achim, 2026-12-02) - and no other certificate: that is the primary's.
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ASuccessor_InstallsACSMSRootCA_AndNoOtherCertificate(String Version)
+        {
+
+            await ConnectedToBoth(Version, RoleOfTheSecond: "Successor");
+
+            var (root, other) = Version == "1.6"
+                                    ? ("CentralSystemRootCertificate", "ManufacturerRootCertificate")
+                                    : ("CSMSRootCertificate",          "ManufacturerRootCertificate");
+
+            var ofACSMS   = await Answer(second!, $$$"""[2,"install-1","InstallCertificate",{"certificateType":"{{{root}}}","certificate":"-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----"}]""",  "install-1");
+            var another   = await Answer(second!, $$$"""[2,"install-2","InstallCertificate",{"certificateType":"{{{other}}}","certificate":"-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----"}]""", "install-2");
+
+            Assert.Multiple(() => {
+                Assert.That(ofACSMS,                   Is.Not.Null, "the root CA of a CSMS was not answered");
+                Assert.That(IsSecurityError(ofACSMS),  Is.False,    $"the root CA of a CSMS was refused: {ofACSMS}");
+                Assert.That(IsSecurityError(another),  Is.True,     $"another certificate was not refused: {another}");
+            });
+
+        }
+
+        #endregion
+
+        #region AnEnergyManager_SetsTheExternalConstraints_AndNoProfileOfASession()
+
+        /// <summary>
+        /// An energy manager sets the external constraints of the site, and no
+        /// profile of a session. OCPP 2.1 alone: OCPP 1.6 has no such purpose.
+        /// </summary>
+        [Test]
+        public async Task AnEnergyManager_SetsTheExternalConstraints_AndNoProfileOfASession()
+        {
+
+            await ConnectedToBoth("2.1", new JValue("peer.energyManager"));
+
+            static String ProfileOf(String Id, String Purpose)
+                => $$$"""[2,"{{{Id}}}","SetChargingProfile",{"evseId":0,"chargingProfile":{"id":1,"stackLevel":0,"chargingProfilePurpose":"{{{Purpose}}}","chargingProfileKind":"Absolute","chargingSchedule":[{"id":1,"chargingRateUnit":"W","chargingSchedulePeriod":[{"startPeriod":0,"limit":11000}]}]}}]""";
+
+            var external  = await Answer(second!, ProfileOf("profile-1", "ChargingStationExternalConstraints"), "profile-1");
+            var session   = await Answer(second!, ProfileOf("profile-2", "TxProfile"),                          "profile-2");
+
+            Assert.Multiple(() => {
+                Assert.That(external,                   Is.Not.Null, "the external constraints were not answered");
+                Assert.That(IsSecurityError(external),  Is.False,    $"the external constraints were refused: {external}");
+                Assert.That(IsSecurityError(session),   Is.True,     $"a profile of a session was not refused: {session}");
+            });
+
+        }
+
+        #endregion
+
+        #region ThePageOfTheConnections_IsHandedWhatEachPeerMayDo()
+
+        /// <summary>
+        /// The connections the page is handed say, of every peer, what it may
+        /// do - the profile it is held to and what the rule of the primary
+        /// takes away - and which rights profiles of OCPP there are for peers
+        /// (Node-Connections-Concept.md, section 3.6.6).
+        /// </summary>
+        [Test]
+        public async Task ThePageOfTheConnections_IsHandedWhatEachPeerMayDo()
+        {
+
+            await ConnectedToBoth("2.1");
+
+            using var http = new HttpClient(new HttpClientHandler { CookieContainer = new System.Net.CookieContainer(), UseCookies = true }) {
+                                 BaseAddress = new Uri(station!.WebInterfaceURL.ToString())
+                             };
+
+            var signedIn = await http.PostAsync($"{ChargingStation.ExtAPIPath.ToString().TrimEnd('/')}/login",
+                                                new FormUrlEncodedContent([
+                                                    new KeyValuePair<String, String>("login",     ChargingStation.DefaultAdminUser.ToString()),
+                                                    new KeyValuePair<String, String>("password",  station.GeneratedPassword!)
+                                                ]));
+
+            Assert.That(signedIn.IsSuccessStatusCode, Is.True, $"signing in answered {(Int32) signedIn.StatusCode}");
+
+            var response     = await http.GetAsync("/api/v1/configuration/connections");
+            var connections  = JObject.Parse(await response.Content.ReadAsStringAsync());
+
+            var peers        = connections["peers"]?.OfType<JObject>().ToArray() ?? [];
+            var theSecond    = peers.SingleOrDefault(peer => peer.Value<String>("id") == SecondPeer.Id);
+            var thePrimary   = peers.SingleOrDefault(peer => peer.Value<String>("id") != SecondPeer.Id);
+            var profiles     = connections["peerRightsProfiles"]?.Select(profile => profile.Value<String>("id")).ToArray() ?? [];
+
+            Assert.Multiple(() => {
+                Assert.That(response.IsSuccessStatusCode,                                                      Is.True);
+                Assert.That(theSecond?["effectiveRights"]?.Value<String>("profile"),                            Is.EqualTo("peer.observer"));
+                Assert.That(theSecond?["effectiveRights"]?["inbound"],                                          Is.Empty, "an observer asks nothing");
+                Assert.That(thePrimary?["effectiveRights"]?.Value<String>("profile"),                           Is.EqualTo("full"));
+                Assert.That(profiles, Is.SupersetOf(new[] { "peer.primary", "peer.successor", "peer.observer", "peer.energyManager", "peer.service", "readOnly", "support" }));
+            });
 
         }
 
