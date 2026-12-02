@@ -2039,6 +2039,11 @@ namespace cloud.charging.open.ChargingStation
             chargePoint.    OCPP.IN.RequestGate = GateOnProbation;
             chargingStation.OCPP.IN.RequestGate = GateOnProbation;
 
+            // Every back end but the primary is held to the rights of its peer,
+            // both ways (Node-Connections-Concept.md, section 3.6.4).
+            AttachRightsGates(chargePoint);
+            AttachRightsGates(chargingStation);
+
             return (chargePoint, chargingStation);
 
         }

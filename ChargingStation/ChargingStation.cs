@@ -595,6 +595,11 @@ namespace cloud.charging.open.ChargingStation
             // written - see WWCPNode.Peers.cs.
             this.Connections.OnConnectionsChanged += () => _ = ApplyConnectionChanges();
 
+            // What each back end may do, by the rights of its peer: refused when
+            // saved, the presets of OCPP written once, and held to them both ways
+            // (Node-Connections-Concept.md, section 3.6).
+            UsePeerRights();
+
             this.SshKey = new SshClientKey(
                               System.IO.Path.Combine(this.Connections.Path, SshClientKey.DirectoryName),
                               $"chargingstation@{Environment.MachineName}",

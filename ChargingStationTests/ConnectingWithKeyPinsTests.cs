@@ -751,6 +751,11 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             var shown     = KeyPin.FromKey(lcKey).ToHex();
 
+            // What peers.json says before - the rights profiles OCPP brings for
+            // peers are written into it as the station starts, peers or not.
+            var peersFile    = Path.Combine(station!.Connections.Path, ConnectionStore.PeersFileName);
+            var peersBefore  = File.Exists(peersFile) ? File.ReadAllText(peersFile) : null;
+
             var learning  = await station!.TestConnection(I18NString.Create("The local controller"), URL, "LocalController",
                                                           KeyPinTrust: new ServerKeyPinSettings(null, "Key", null));
 
@@ -776,7 +781,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(byTheCA.Value<String>("serverKeyPin"),   Is.EqualTo(shown));
 
                 Assert.That(station.Connections.Connections,          Is.Empty, "a test wrote something down");
-                Assert.That(File.Exists(Path.Combine(station.Connections.Path, ConnectionStore.PeersFileName)), Is.False, "a test wrote peers.json");
+                Assert.That(station.Connections.Peers,                Is.Empty, "a test wrote a peer down");
+                Assert.That(File.Exists(peersFile) ? File.ReadAllText(peersFile) : null, Is.EqualTo(peersBefore), "a test wrote peers.json");
                 Assert.That(Reported("KeyPinLearned"),                Is.Empty, "a test reported a key pin learned");
                 Assert.That(Reported("InvalidCsmsCertificate"),       Is.Empty, "a test reported a key refused");
 

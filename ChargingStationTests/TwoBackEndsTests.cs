@@ -184,6 +184,12 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                              out var secondId, out error, OCPPVersion: Version),
                         Is.True, error);
 
+            // The second one is the successor of the first: a second connection
+            // that connects by itself would be an observer, which asks nothing
+            // (Node-Connections-Concept.md, section 3.6.2).
+            Assert.That(station.Connections.TryUpdatePeer(station.Connections.PeerOf(secondId!)!.Id, null, null, "Successor", null, null, out error),
+                        Is.True, error);
+
             return (firstId!, secondId!);
 
         }
