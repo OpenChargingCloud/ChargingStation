@@ -225,7 +225,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// A back end that comes back as one that will not have this station -
         /// its passwords changed, the station removed from it - ends the
-        /// trying, and the station says so.
+        /// trying by itself, and the station says so, and when it dials again
+        /// after a long while (Achim, 2026-12-02; see FinalAnswersTests).
         /// </summary>
         /// <remarks>
         /// The station went on saying "it comes back by itself" of a connection
@@ -266,9 +267,9 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                 await otherOne.Start();
 
-                var said = await Said(id, what => what.Contains("not tried again"), Within);
+                var said = await Said(id, what => what.Contains("tried again in"), Within);
 
-                Assert.That(said, Does.Contain("404").And.Contain("not tried again"),
+                Assert.That(said, Does.Contain("404").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"),
                             "A connection whose back end came back and turned it away was still said to come back by itself.");
 
                 using var http = await SignedIn();

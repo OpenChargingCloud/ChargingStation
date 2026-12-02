@@ -1097,7 +1097,8 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// A server that shows another host key than the one pinned is not
-        /// believed, nothing is signed in, and it is not tried again.
+        /// believed, nothing is signed in, and it is tried again only after a
+        /// long while (Achim, 2026-12-02; see FinalAnswersTests).
         /// </summary>
         [Test]
         public async Task AServerShowingAnotherHostKeyIsNotBelieved()
@@ -1336,7 +1337,8 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// A server that does not let the station in is answered no, and is
-        /// not tried again - as a WebSocket's 401 is.
+        /// tried again only after a long while - as a WebSocket's 401 is
+        /// (Achim, 2026-12-02; see FinalAnswersTests).
         /// </summary>
         [Test]
         public async Task ALoginNotTakenIsFinal()
@@ -1353,7 +1355,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => station.ConnectionStates.TryGetValue(id!, out var state) && state.Status == ConnectionStatus.Refused,
                         "Being turned away", () => SaidOf(id!));
 
-            Assert.That(SaidOf(id!), Does.Contain("did not let this station in").And.Contain("not tried again"));
+            Assert.That(SaidOf(id!), Does.Contain("did not let this station in").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"));
 
         }
 
@@ -1397,7 +1399,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// A station that starts while its CSMS is down tries again by itself;
         /// a CSMS that then turns its login away is an answer, said as one, and
-        /// not tried again. Before, attempts ahead of the first connection were
+        /// tried again only after a long while. Before, attempts ahead of the first connection were
         /// heard of by nobody, and the station went on trying.
         /// </summary>
         [Test]
@@ -1423,7 +1425,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => station.ConnectionStates.TryGetValue(id!, out var state) && state.Status == ConnectionStatus.Refused,
                         "Being turned away once the CSMS is up", () => SaidOf(id!));
 
-            Assert.That(SaidOf(id!), Does.Contain("did not let this station in").And.Contain("not tried again"));
+            Assert.That(SaidOf(id!), Does.Contain("did not let this station in").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"));
 
             var logins = csms.Logins.Length;
 
@@ -1440,7 +1442,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// A server that lets the station in and refuses it the OCPP subsystem
         /// - an access rule that denies it, or no OCPP served there at all -
-        /// answered no, and is not tried again. Before, the station took it for
+        /// answered no, and is tried again only after a long while. Before, the station took it for
         /// a server it could not reach, and signed in again and again.
         /// </summary>
         [Test]
@@ -1458,7 +1460,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => station.ConnectionStates.TryGetValue(id!, out var state) && state.Status == ConnectionStatus.Refused,
                         "Being refused the OCPP subsystem", () => SaidOf(id!));
 
-            Assert.That(SaidOf(id!), Does.Contain("refused it the OCPP subsystem").And.Contain("not tried again"));
+            Assert.That(SaidOf(id!), Does.Contain("refused it the OCPP subsystem").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"));
 
             var logins = csms.Logins.Length;
 
@@ -1500,7 +1502,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => station.ConnectionStates.TryGetValue(id!, out var state) && state.Status == ConnectionStatus.Refused,
                         "Being refused the OCPP subsystem once the CSMS is up", () => SaidOf(id!));
 
-            Assert.That(SaidOf(id!), Does.Contain("refused it the OCPP subsystem").And.Contain("not tried again"));
+            Assert.That(SaidOf(id!), Does.Contain("refused it the OCPP subsystem").And.Contain("tried again in 5 min").And.Not.Contain("not tried again"));
 
             var logins = csms.Logins.Length;
 
