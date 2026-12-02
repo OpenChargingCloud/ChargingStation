@@ -923,8 +923,14 @@ namespace cloud.charging.open.ChargingStation
         protected override async Task OnListening()
         {
 
+            // Each on the socket systemd handed over for its port, where it
+            // handed one over - as the node below does with its own.
             if (kioskServer is not null && KioskPort.HasValue)
             {
+
+                if (HandedOverSocketFor(KioskPort.Value, "The display") is Socket handedOver)
+                    kioskServer.ListenOn(handedOver);
+
                 try
                 {
                     await kioskServer.Start();
@@ -937,6 +943,10 @@ namespace cloud.charging.open.ChargingStation
 
             if (localAppServer is not null && LocalAppPort.HasValue)
             {
+
+                if (HandedOverSocketFor(LocalAppPort.Value, "The local app server") is Socket handedOver)
+                    localAppServer.ListenOn(handedOver);
+
                 try
                 {
                     await localAppServer.Start();

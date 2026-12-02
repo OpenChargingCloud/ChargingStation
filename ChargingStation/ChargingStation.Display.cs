@@ -84,7 +84,17 @@ namespace cloud.charging.open.ChargingStation
                          );
 
             if (this.Frontend.TryGet(KioskHTTPAPI.IndexFile, out _))
-                server.AddHTTPAPI().
+                // Its files kept where the station keeps its accounts, not
+                // below the program, which is read-only under systemd - as
+                // the node does with its own (WWCPNode.AddHTTPAPIOf).
+                server.AddHTTPAPI(
+                           HTTPAPICreator: (httpServer, path) => new HTTPAPI(
+                                                                     httpServer,
+                                                                     RootPath:                  path,
+                                                                     LoggingPath:               AccountsPath,
+                                                                     RegisterWithinHTTPServer:  false
+                                                                 )
+                       ).
                        MapSinglePageApplication(
                            this.Frontend,
                            new SinglePageAppOptions {

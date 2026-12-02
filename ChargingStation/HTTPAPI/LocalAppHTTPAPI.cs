@@ -122,7 +122,9 @@ namespace cloud.charging.open.ChargingStation
 
             : base(HTTPServer,
                    RootPath:     HTTPPath.Root,
-                   Description:  I18NString.Create("The local app server of this charging station"))
+                   Description:  I18NString.Create("The local app server of this charging station"),
+                   // Not below the program, which is read-only under systemd: see NodeHTTPAPI.
+                   LoggingPath:  Station.AccountsPath)
 
         {
 

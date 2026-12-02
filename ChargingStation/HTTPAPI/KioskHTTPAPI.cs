@@ -133,7 +133,9 @@ namespace cloud.charging.open.ChargingStation
 
             : base(HTTPServer,
                    RootPath:     RootPath ?? DefaultAPIPath,
-                   Description:  I18NString.Create("The display of this charging station"))
+                   Description:  I18NString.Create("The display of this charging station"),
+                   // Not below the program, which is read-only under systemd: see NodeHTTPAPI.
+                   LoggingPath:  Station.AccountsPath)
 
         {
 
