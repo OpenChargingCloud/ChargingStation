@@ -488,8 +488,16 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await second.Ask("""[2,"trigger-1","TriggerMessage",{"requestedMessage":"Heartbeat"}]""");
 
-            Assert.That(await Within(() => second.Requests("Heartbeat").Length > secondBefore), Is.True,
-                        "the back end that asked for a heartbeat did not get one");
+            if (!await Within(() => second.Requests("Heartbeat").Length > secondBefore))
+            {
+                var answer = await second.Sent(message => message[1].Value<String>() == "trigger-1");
+                Assert.Fail($"the back end that asked for a heartbeat did not get one - answered: {answer?.ToString(Newtonsoft.Json.Formatting.None)}; " +
+                            $"heartbeats first {firstBefore}->{first.Requests("Heartbeat").Length}, second {secondBefore}->{second.Requests("Heartbeat").Length}; " +
+                            $"status notifications to the second: {second.Requests("StatusNotification").Length}; " +
+                            $"registrations: {station!.RegistrationJSON().ToString(Newtonsoft.Json.Formatting.None)}; " +
+                            $"the second received: {String.Join(" | ", second.Received.Select(frame => frame.ToString(Newtonsoft.Json.Formatting.None)))}; " +
+                            $"the first received: {String.Join(" | ", first.Received.Select(frame => frame.ToString(Newtonsoft.Json.Formatting.None)))}");
+            }
 
             // What went to the first would have gone with it.
             await Task.Delay(TimeSpan.FromSeconds(1));

@@ -189,6 +189,9 @@ namespace cloud.charging.open.ChargingStation.Tests
             /// <summary>
             /// The requests of the given action it was sent so far.
             /// </summary>
+            public JArray[] Received
+                => [.. received];
+
             public JArray[] Requests(String Action)
                 => [.. received.Where(message => message[0].Value<Int32>() == 2 &&
                                                  message[2].Value<String>() == Action)];
