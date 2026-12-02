@@ -442,6 +442,85 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+
+        #region (private) AskedByBoth(Version)
+
+        /// <summary>
+        /// Connected to both, and asked by both who the station is: each back
+        /// end has its own registration to send to.
+        /// </summary>
+        private async Task AskedByBoth(String Version)
+        {
+
+            await ConnectedToBoth(Version);
+
+            Assert.That(await Within(() => first! .Requests("BootNotification").Length > 0 &&
+                                           second!.Requests("BootNotification").Length > 0),
+                        Is.True,
+                        "the station did not register with both back ends");
+
+        }
+
+        #endregion
+
+        #region ATriggeredMessage_GoesToWhoAskedForIt(Version)
+
+        /// <summary>
+        /// The second back end asks for a heartbeat with a TriggerMessage: the
+        /// heartbeat goes to the second back end alone, not to the first one
+        /// (EVQITransport section 11.4.4, Node-Connections-Concept.md 3.6.5).
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ATriggeredMessage_GoesToWhoAskedForIt(String Version)
+        {
+
+            await AskedByBoth(Version);
+
+            var firstBefore   = first! .Requests("Heartbeat").Length;
+            var secondBefore  = second!.Requests("Heartbeat").Length;
+
+            await second.Ask("""[2,"trigger-1","TriggerMessage",{"requestedMessage":"Heartbeat"}]""");
+
+            Assert.That(await Within(() => second.Requests("Heartbeat").Length > secondBefore), Is.True,
+                        "the back end that asked for a heartbeat did not get one");
+
+            // What went to the first would have gone with it.
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.That(first.Requests("Heartbeat").Length, Is.EqualTo(firstBefore),
+                        "the heartbeat the second back end asked for went to the first one as well");
+
+        }
+
+        #endregion
+
+        #region AReport_GoesToWhoAskedForIt()
+
+        /// <summary>
+        /// The second back end asks for the base report: the NotifyReport goes
+        /// to the second back end alone.
+        /// </summary>
+        [Test]
+        public async Task AReport_GoesToWhoAskedForIt()
+        {
+
+            await AskedByBoth("2.1");
+
+            await second!.Ask("""[2,"report-1","GetBaseReport",{"requestId":7,"reportBase":"ConfigurationInventory"}]""");
+
+            Assert.That(await Within(() => second.Requests("NotifyReport").Length > 0), Is.True,
+                        "the back end that asked for the report did not get it");
+
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.That(first!.Requests("NotifyReport"), Is.Empty,
+                        "the report the second back end asked for went to the first one");
+
+        }
+
+        #endregion
+
     }
 
 }

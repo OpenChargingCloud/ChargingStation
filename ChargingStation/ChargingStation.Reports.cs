@@ -21,8 +21,11 @@ using System.Diagnostics.CodeAnalysis;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Hermod.Messaging;
+
 using cloud.charging.open.protocols.WWCP;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.WWCP.Node.Web;
 
 using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
@@ -187,7 +190,8 @@ namespace cloud.charging.open.ChargingStation
                               request.ConnectorId is OCPPv1_6.Connector_Id connector && connector.Value is > 0 and <= Byte.MaxValue
                                   ? (Byte) connector.Value
                                   : null,
-                              "a TriggerMessage over OCPP 1.6");
+                              "a TriggerMessage over OCPP 1.6",
+                              AskerOf(connection));
                 }
 
                 return Task.CompletedTask;
@@ -203,7 +207,8 @@ namespace cloud.charging.open.ChargingStation
                               request.EVSE is OCPPv2_1.EVSE evse && evse.Id.Value is > 0 and <= Byte.MaxValue
                                   ? (Byte) evse.Id.Value
                                   : null,
-                              "a TriggerMessage over OCPP 2.1");
+                              "a TriggerMessage over OCPP 2.1",
+                              AskerOf(connection));
                 }
 
                 return Task.CompletedTask;
@@ -259,17 +264,39 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) SendAgain(Message, EVSEId, Why)
+        #region (private) AskerOf(Connection)
+
+        /// <summary>
+        /// The back end a request came from, by the connection it came over -
+        /// or null where that is not known.
+        /// </summary>
+        private ConnectionEntry? AskerOf(Object? Connection)
+
+            => Connection is IMessageConnection connection
+                   ? BackEndOf(connection)
+                   : null;
+
+        #endregion
+
+        #region (private) SendAgain(Message, EVSEId, Why, Asker = null)
 
         /// <summary>
         /// Send one of the three again, and say to how many back ends it goes.
         /// </summary>
+        /// <remarks>
+        /// What a back end asked for with a TriggerMessage goes to that back
+        /// end alone, as OCPP has it - not to every back end the station is
+        /// connected to (EVQITransport section 11.4.4); what the web page or
+        /// the command line asks for goes to every one.
+        /// </remarks>
         /// <param name="Message">One of <see cref="SentAgain"/>.</param>
         /// <param name="EVSEId">The one EVSE a StatusNotification is asked for, or null for all.</param>
         /// <param name="Why">What asked for it, for the log.</param>
-        private Int32 SendAgain(String  Message,
-                                Byte?   EVSEId,
-                                String  Why)
+        /// <param name="Asker">The back end that asked for it, or null for every one.</param>
+        private Int32 SendAgain(String            Message,
+                                Byte?             EVSEId,
+                                String            Why,
+                                ConnectionEntry?  Asker   = null)
         {
 
             var backEnds = 0;
@@ -284,6 +311,9 @@ namespace cloud.charging.open.ChargingStation
                 {
 
                     if (registration.Ended.IsCancellationRequested)
+                        continue;
+
+                    if (Asker is not null && registration.Connection.Id != Asker.Id)
                         continue;
 
                     switch (Message)
