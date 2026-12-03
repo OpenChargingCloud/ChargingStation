@@ -144,7 +144,7 @@ node has to answer over HTTP alike is WWCP_Node's conformance suite,
 | `AuthenticationTests`   | what the station's roles may do, and what the display's port must never serve |
 | `ConfigurationAPITests` | the station's own sections, and both OCPP nodes |
 | `FileLogTests`          | a station's log on disk: its files called what they always were, with the first line of a run in them |
-| `FinalAnswersTests`     | a back end whose answer meant no - 401, 400 - dialled again after a while: five minutes at first, twice as long after every such answer in a row, an hour at most, said with when on the page, at once when the connection is changed, and connected once the back end lets the station in |
+| `FinalAnswersTests`     | a back end whose answer meant no - 401, 400 - dialled again after a while: five minutes at first, twice as long after every such answer in a row, an hour at most, said with when on the page, at once when the connection is changed or only saved as it is, and connected once the back end lets the station in |
 | `ShutdownTests`         | a station that is told to stop stops - without a display, or with an app on the WebSocket |
 | `OCPPNodeTimersTests`   | a station that is let go of stops its OCPP nodes, and those a change of its EVSEs replaced: none of their timers ticks on; and both nodes resolve names with the station's DNS client rather than one of their own, whose cache's timer nothing stopped |
 | `LocalAppTests`         | an app starting and stopping a charge with a card's UID, over HTTP and over the WebSocket, the same way through both, racing a card and a payment for an outlet - and nothing else on its port |
@@ -885,7 +885,7 @@ shown among the others once it is.
 | connected   | since when |
 | lost        | since when, tried again by itself, and which attempt comes next and when |
 | not reached | not reached since the start, and tried again by itself |
-| refused     | answered with something that means no - a 401, a 404, a host key not believed, an SSH login not taken - and when it is tried again: after five minutes, twice as long after every such answer in a row, an hour at most, or at once when the connection is changed; a peer with another endpoint goes on to it instead |
+| refused     | answered with something that means no - a 401, a 404, a host key not believed, an SSH login not taken - and when it is tried again: after five minutes, twice as long after every such answer in a row, an hour at most, or at once when the connection is saved, changed or not; a peer with another endpoint goes on to it instead |
 | not connected | not tried, for something it needs is missing here: the credentials it names, a certificate it can show |
 | failed      | connecting to it went wrong in a way that says nothing about what comes next |
 

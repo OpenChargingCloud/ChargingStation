@@ -253,6 +253,55 @@ namespace cloud.charging.open.ChargingStation.Tests
         #endregion
 
 
+        #region AConnectionSavedAsItIs_WhileItWaits_IsDialledAtOnce()
+
+        /// <summary>
+        /// Somebody who set it right at the back end and saves the connection
+        /// at the station as it is does not wait for the while either: a
+        /// connection that waits after an answer that meant no is dialled at
+        /// once when it is saved, changed or not (Achim, 2026-12-03).
+        /// </summary>
+        /// <remarks>
+        /// Found by the CSMS session's interop test: saved unchanged, the
+        /// connection was said to be changed, and waited the five minutes.
+        /// </remarks>
+        [Test]
+        public async Task AConnectionSavedAsItIs_WhileItWaits_IsDialledAtOnce()
+        {
+
+            using var closed  = new ClosedPort();
+
+            closed.HandOver();
+
+            var port          = closed.Number;
+            var times         = new ConcurrentQueue<DateTimeOffset>();
+
+            await using var sayingNo = SayingNo(port, HTTPStatusCode.Unauthorized, times);
+
+            await sayingNo.Start();
+
+            var id = await Started(port);
+
+            Assert.That(await Said(id, what => what.Contains("tried again in 5 min")), Does.Contain("tried again in 5 min"));
+
+            var before = times.Count;
+
+            Assert.That(station!.Connections.TryUpdateConnection(id, I18NString.Create("Says no"), URL.Parse($"ws://127.0.0.1:{port}/cs001"),
+                                                                 "CSMS", true, null, null, out var error),
+                        Is.True, error);
+
+            var giveUp = DateTimeOffset.UtcNow + Within;
+
+            while (times.Count == before && DateTimeOffset.UtcNow < giveUp)
+                await Task.Delay(100);
+
+            Assert.That(times.Count, Is.GreaterThan(before), "A connection saved as it was waited for the while.");
+
+        }
+
+        #endregion
+
+
         #region (private static) SayingNo(Port, Status, Times)
 
         /// <summary>
