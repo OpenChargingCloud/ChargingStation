@@ -1996,6 +1996,11 @@ namespace cloud.charging.open.ChargingStation
             ShareTheSignerRolesWith(chargingStation);
             ShareTheSignerRolesWith(chargePoint);
 
+            // Where the meter of each EVSE is read, and as whom, is in the
+            // Device Model as ModbusTLSClientController - see
+            // ChargingStation.MeterComponents.cs.
+            AttachTheMeterComponents(chargingStation);
+
             // A Reset is the station's to answer: what a restart is, and
             // whether it waits for a session - see ChargingStation.Reset.cs.
             AttachReset(chargePoint, chargingStation);
