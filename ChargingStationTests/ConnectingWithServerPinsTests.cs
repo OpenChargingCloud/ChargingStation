@@ -418,6 +418,9 @@ namespace cloud.charging.open.ChargingStation.Tests
             // Held to another root by somebody's hand: connected again, and refused.
             var accepted = csms!.Accepted;
 
+            // A connection that is up is read-only: hung up first.
+            await TestStations.HungUp(station!, id);
+
             Assert.That(station!.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), org.GraphDefined.Vanaheimr.Hermod.HTTP.URL.Parse(URL), "CSMS", true, null, null, out var error,
                                                                  Pins: new ServerPinsChange(new ServerPins([], [ KeyPinOf(otherCA) ]))),
                         Is.True, error);
@@ -461,6 +464,9 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => IsConnected(id), "Connecting to a renewal, held to the key", () => $"{SaidOf(id)} / {JudgedAs}");
 
             var accepted = csms.Accepted;
+
+            // A connection that is up is read-only: hung up first.
+            await TestStations.HungUp(station!, id);
 
             Assert.That(station!.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), org.GraphDefined.Vanaheimr.Hermod.HTTP.URL.Parse(URL), "CSMS", true, null, null, out var error,
                                                                  Pins: new ServerPinsChange(new ServerPins([ Fingerprint(leaf) ], []))),

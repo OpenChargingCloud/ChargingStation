@@ -153,7 +153,10 @@ namespace cloud.charging.open.ChargingStation.Tests
         #region AnAddressChangedIsConnectedThere()
 
         /// <summary>
-        /// A connection sent elsewhere is hung up and connected where it is sent,
+        /// How a connection that is up is reached is read-only ("CSMS Migration
+        /// with EVQI Transport Extensions", section 3.5): another address is
+        /// refused while it is up, and nothing is hung up. Hung up first - an
+        /// explicit command -, it is changed, connected where it is sent,
         /// registers there, and the CSMS it left is not connected to again.
         /// </summary>
         [Test]
@@ -166,6 +169,25 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(station!.Connections.TryUpdateConnection(firstId, I18NString.Create("The CSMS"), URL.Parse($"ws://127.0.0.1:{second.Port}/cs001"), "CSMS",
                                                                  true, null, null, out var error, OCPPVersion: "OCPP2.1"),
+                        Is.False, "the address of a connection that is up was changed under it");
+
+            Assert.That(error, Does.Contain("read-only"));
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            Assert.That(first!.Accepted,    Is.EqualTo(1), "a refused change hung the connection up");
+            Assert.That(first.Connections,  Is.EqualTo(1));
+            Assert.That(second.Connections, Is.EqualTo(0));
+
+            // Hung up first: switched off that it connects by itself.
+            Assert.That(station.Connections.TryUpdateConnection(firstId, I18NString.Create("The CSMS"), URL.Parse($"ws://127.0.0.1:{first.Port}/cs001"), "CSMS",
+                                                                false, null, null, out error, OCPPVersion: "OCPP2.1"),
+                        Is.True, error);
+
+            Assert.That(await Within(() => first.Connections == 0 && !station.IsConnectedNow(firstId)), Is.True, "it was not hung up");
+
+            Assert.That(station.Connections.TryUpdateConnection(firstId, I18NString.Create("The CSMS"), URL.Parse($"ws://127.0.0.1:{second.Port}/cs001"), "CSMS",
+                                                                true, null, null, out error, OCPPVersion: "OCPP2.1"),
                         Is.True, error);
 
             Assert.That(await Within(() => second.Connections == 1 && first!.Connections == 0), Is.True,
@@ -245,9 +267,10 @@ namespace cloud.charging.open.ChargingStation.Tests
         #region CredentialsChangedAreConnectedWith()
 
         /// <summary>
-        /// Credentials given another secret are what every connection naming
-        /// them is connected with again - and credentials named by none change
-        /// nothing.
+        /// Credentials named by no connection that is up are changed and change
+        /// nothing; those of a connection that is up are read-only - refused,
+        /// and nothing hung up. Hung up first, they are changed, and the
+        /// connection is made with them when it is switched on again.
         /// </summary>
         [Test]
         public async Task CredentialsChangedAreConnectedWith()
@@ -279,6 +302,26 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(station.Connections.TryUpdateBasicAuthentication(login, User_Id.Parse("cs001"), "a new secret of sixteen", I18NString.Create("The CSMS's password"),
                                                                     out error),
+                        Is.False, "the credentials of a connection that is up were changed under it");
+
+            Assert.That(error, Does.Contain("read-only"));
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            Assert.That(first.Accepted, Is.EqualTo(1), "refused credentials hung the connection up");
+
+            var url = URL.Parse($"ws://127.0.0.1:{first.Port}/cs001");
+
+            Assert.That(station.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), url, "CSMS", false, login, null, out error, OCPPVersion: "OCPP2.1"),
+                        Is.True, error);
+
+            Assert.That(await Within(() => first.Connections == 0 && !station.IsConnectedNow(id!)), Is.True, "it was not hung up");
+
+            Assert.That(station.Connections.TryUpdateBasicAuthentication(login, User_Id.Parse("cs001"), "a new secret of sixteen", I18NString.Create("The CSMS's password"),
+                                                                    out error),
+                        Is.True, error);
+
+            Assert.That(station.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), url, "CSMS", true, login, null, out error, OCPPVersion: "OCPP2.1"),
                         Is.True, error);
 
             Assert.That(await Within(() => first.Accepted == 2 && first.Connections == 1 && Said(id!).StartsWith("Connected", StringComparison.Ordinal)),

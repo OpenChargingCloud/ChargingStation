@@ -310,7 +310,10 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(station.SignatureFormatsOf(entry),  Is.EqualTo(Expected), "the OCPP node was not told what the connection says");
             });
 
-            // "policy" takes it back, on the connection that is connected again for the change.
+            // "policy" takes it back, on the connection that is connected again for the
+            // change - hung up first, as a connection that is up is read-only.
+            await TestStations.HungUp(station, id);
+
             Assert.That(station.Connections.TryUpdateConnection(id, I18NString.Create("CSMS over SSH"), URL.Parse(SshURL), "CSMS", true, null, null, out var error,
                                                                 SignatureFormats: "policy"),
                         Is.True, error);

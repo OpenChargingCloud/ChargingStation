@@ -222,12 +222,18 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Until(() => IsConnected(id!) && station.SignatureFormatsOf(Entry) == SignatureFormats.COSE, "the connection", () => SaidOf(id!));
 
+            // A connection that is up is read-only: hung up first.
+            await TestStations.HungUp(station, id!);
+
             Assert.That(station.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), URL.Parse(Address), "CSMS", true, null, null, out var e2,
                                                                 SignatureFormats: "both"),
                         Is.True, e2);
 
             await Until(() => IsConnected(id!) && station.SignatureFormatsOf(Entry) == SignatureFormats.Both,
                         "the change", () => $"{SaidOf(id!)}; the node says {station.SignatureFormatsOf(Entry)?.ToString() ?? "nothing"}");
+
+            // A connection that is up is read-only: hung up first.
+            await TestStations.HungUp(station, id!);
 
             Assert.That(station.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), URL.Parse(Address), "CSMS", true, null, null, out var e3,
                                                                 SignatureFormats: "policy"),

@@ -619,7 +619,10 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Start();
             await Until(() => IsConnected(id) && csms!.OpenedOver.Count == 1, "Connecting", () => SaidOf(id));
 
-            // Named now: connected again, over that.
+            // Named now - hung up first, as a connection that is up is read-only -:
+            // connected again, over that.
+            await TestStations.HungUp(station!, id);
+
             Assert.That(station!.Connections.TryUpdateConnection(id, I18NString.Create("The CSMS"), URL.Parse(Address), "CSMS", true, null, null, out var error, HTTPVersion: "1.1"), Is.True, error);
 
             await Until(() => csms!.OpenedOver.Count == 2 && IsConnected(id) && InUse == "1.1", "Connecting again over HTTP/1.1", () => SaidOf(id));

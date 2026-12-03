@@ -55,6 +55,45 @@ namespace cloud.charging.open.ChargingStation.Tests
         #endregion
 
 
+        #region HungUp(Station, Id)
+
+        /// <summary>
+        /// Hang up the given connection, explicitly - switched off that it
+        /// connects by itself, and nothing else changed - and wait until it is
+        /// down: how a connection that is up is reached is read-only ("CSMS
+        /// Migration with EVQI Transport Extensions", section 3.5), so a test
+        /// that changes it hangs it up first.
+        /// </summary>
+        internal static async Task HungUp(ChargingStation  Station,
+                                          String           Id)
+        {
+
+            var entry = Station.Connections.CopyOf(Id);
+
+            Assert.That(entry, Is.Not.Null, $"There is no connection '{Id}'.");
+
+            Assert.That(Station.Connections.TryUpdateConnection(Id,
+                                                                entry!.Description,
+                                                                entry.URL,
+                                                                entry.ConnectionType.ToString(),
+                                                                false,
+                                                                entry.AuthenticationId,
+                                                                entry.CertificateId,
+                                                                out var error,
+                                                                OCPPVersion: protocols.WWCP.Node.Connections.ConnectionEntry.AsText(entry.OCPPVersion)),
+                        Is.True, error);
+
+            var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(30);
+
+            while (Station.IsConnectedNow(Id) && DateTimeOffset.UtcNow < until)
+                await Task.Delay(25);
+
+            Assert.That(Station.IsConnectedNow(Id), Is.False, $"The connection '{Id}' was not hung up.");
+
+        }
+
+        #endregion
+
         #region New(Directory, Configuration = null, WithDisplay = true)
 
         /// <summary>
