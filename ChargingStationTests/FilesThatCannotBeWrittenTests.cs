@@ -343,7 +343,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             // way any more.
             System.IO.Directory.Delete(file + ".tmp");
 
-            var readAgain           = WhatIsKept(new ConnectionStore(Station.Connections.Path).ToJSON());
+            var readAgain           = WhatIsKept(new ConnectionStore(Station.Connections.Path, Rules: Station.Connections.Rules).ToJSON());
 
             Assert.Multiple(() => {
                 Assert.That(status,                          Is.EqualTo(HttpStatusCode.InternalServerError), said.ToString());

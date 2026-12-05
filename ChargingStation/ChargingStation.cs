@@ -543,7 +543,8 @@ namespace cloud.charging.open.ChargingStation
                                        ConnectionStore.DefaultDirectoryName
                                    ),
                                    this.TimeProvider,
-                                   this.NodeNoun
+                                   this.NodeNoun,
+                                   OCPPConnecting.Rules
                                );
 
             // The key pins of its wss:// connections, decided by WWCP_OCPP_Node,

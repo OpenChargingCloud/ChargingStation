@@ -77,37 +77,6 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (protected override) FlushOfflineQueueOf(Version) / QueueSecurityEvent(Version, Type, TechInfo)
-
-        /// <summary>
-        /// Send what the node of the given version of OCPP kept for its CSMS
-        /// while it was out of reach.
-        /// </summary>
-        protected override Task FlushOfflineQueueOf(OCPPVersion Version)
-
-            => Version == OCPPVersion.OCPP1_6
-                   ? cs01.FlushOfflineQueueAsync()
-                   : cs02.FlushOfflineQueueAsync();
-
-        /// <summary>
-        /// Tell the CSMS of a security event, by the node of the given
-        /// version of OCPP, now or once it is in reach.
-        /// </summary>
-        protected override void QueueSecurityEvent(OCPPVersion  Version,
-                                                   String       Type,
-                                                   String       TechInfo)
-        {
-
-            if (Version == OCPPVersion.OCPP1_6)
-                _ = cs01.QueueSecurityEventAsync(OCPPv1_6.SecurityEvent.    Parse(Type), TechInfo);
-
-            else
-                _ = cs02.QueueSecurityEventAsync(OCPPv2_1.SecurityEventType.Parse(Type), TechInfo);
-
-        }
-
-        #endregion
-
         #region (private) StationConnecting
 
         /// <summary>
@@ -120,6 +89,32 @@ namespace cloud.charging.open.ChargingStation
 
         {
 
+            /// <summary>
+            /// Send what the node of the given version of OCPP kept for its CSMS
+            /// while it was out of reach.
+            /// </summary>
+            protected override Task FlushOfflineQueueOf(OCPPVersion Version)
+
+                => Version == OCPPVersion.OCPP1_6
+                       ? Station.cs01.FlushOfflineQueueAsync()
+                       : Station.cs02.FlushOfflineQueueAsync();
+
+            /// <summary>
+            /// Tell the CSMS of a security event, by the node of the given
+            /// version of OCPP, now or once it is in reach.
+            /// </summary>
+            protected override void QueueSecurityEvent(OCPPVersion  Version,
+                                                       String       Type,
+                                                       String       TechInfo)
+            {
+
+                if (Version == OCPPVersion.OCPP1_6)
+                    _ = Station.cs01.QueueSecurityEventAsync(OCPPv1_6.SecurityEvent.    Parse(Type), TechInfo);
+
+                else
+                    _ = Station.cs02.QueueSecurityEventAsync(OCPPv2_1.SecurityEventType.Parse(Type), TechInfo);
+
+            }
 
             public override IEnumerable<OCPPv2_1.SSHClientController> SSHClientControllersOf(OCPPv2_1.NetworkingNode.AOCPPNetworkingNode Node)
 
