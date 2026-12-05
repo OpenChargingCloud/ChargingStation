@@ -1771,6 +1771,17 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(result["steps"]!.First(step => step.Value<String>("text")!.Contains("took ocpp2.1")).Value<String>("stage"),
                             Is.EqualTo(ChargingStation.TestStages.Handshake));
 
+                // Each stage passed said by a Notice: over SSH the server's host
+                // key and the station's sign-in as well.
+                var passed = result["steps"]!.Where (step => step.Value<String>("level") == "notice").
+                                              Select(step => step.Value<String>("stage")).
+                                              Distinct().
+                                              ToArray();
+
+                Assert.That(result["steps"]!.Select(step => step.Value<String>("stage")).Distinct(), Is.EquivalentTo(passed), steps);
+                Assert.That(passed, Does.Contain(ChargingStation.TestStages.ServerAuthentication).
+                                    And.Contain(ChargingStation.TestStages.ClientAuthentication), steps);
+
             });
 
         }

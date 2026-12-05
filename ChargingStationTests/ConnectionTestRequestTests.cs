@@ -371,6 +371,18 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region (private) PassedOf(Result)
+
+        /// <summary>
+        /// The stages a test said a Notice of: those it passed.
+        /// </summary>
+        private static String?[] PassedOf(JObject Result)
+            => [.. Result["steps"]!.Where (step => step.Value<String>("level") == "notice").
+                                    Select(step => step.Value<String>("stage")).
+                                    Distinct()];
+
+        #endregion
+
         #region EveryStepOfATestThatGetsThroughHasItsStage_InTheOrderTheyAreGoneThrough()
 
         /// <summary>
@@ -425,6 +437,52 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region EveryStageATestGetsThroughIsSaidAsPassed_ByANotice(Answers)
+
+        /// <summary>
+        /// A stage passed is said by a Notice (CSMS Migration, section 5.1):
+        /// every stage of a test that got through, the probe one included
+        /// where the back end answered with an error, which is said as a
+        /// warning - OCPP is spoken there all the same.
+        /// </summary>
+        [TestCase(Answers.TheTime)]
+        [TestCase(Answers.AnError)]
+        public async Task EveryStageATestGetsThroughIsSaidAsPassed_ByANotice(Object Answers)
+        {
+
+            ABackEndThatAnswers((Answers) Answers);
+
+            var result  = await Test();
+            var passed  = PassedOf(result);
+
+            Assert.Multiple(() => {
+
+                Assert.That(result.Value<Boolean>("ok"),  Is.True,  Steps(result));
+
+                Assert.That(StagesOf(result).Distinct(),  Is.EquivalentTo(passed),  Steps(result));
+
+                Assert.That(passed, Is.EquivalentTo(new[] { ChargingStation.TestStages.Configuration,
+                                                            ChargingStation.TestStages.NameResolution,
+                                                            ChargingStation.TestStages.Connection,
+                                                            ChargingStation.TestStages.Handshake,
+                                                            ChargingStation.TestStages.Probe,
+                                                            ChargingStation.TestStages.Close }),
+                            "Over ws:// there is no TLS to authenticate the server with, and the station proves itself with nothing.");
+
+                Assert.That(result["steps"]!.Count(step => step.Value<String>("level") == "notice" &&
+                                                           step.Value<String>("stage") == ChargingStation.TestStages.Probe),
+                            Is.EqualTo(1),
+                            "The probe was said to have passed more than once.");
+
+                if ((Answers) Answers == ConnectionTestRequestTests.Answers.AnError)
+                    Assert.That(Steps(result), Does.Contain("notice: The Heartbeat was answered: OCPP is spoken here."));
+
+            });
+
+        }
+
+        #endregion
+
         #region ATestThatFails_SaysTheStageItEndedAt(...)
 
         /// <summary>
@@ -463,6 +521,12 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(result["steps"]!.First(step => step.Value<String>("level") == "error").Value<String>("stage"),
                             Is.EqualTo(endedAt),
                             "The first error is not of the stage the test ended at.");
+
+                // Each stage before the one it ended at was passed, and that one was not.
+                var before = StagesOf(result).TakeWhile(stage => stage != endedAt).Distinct().ToArray();
+
+                Assert.That(PassedOf(result),  Does.Not.Contain(endedAt),  Steps(result));
+                Assert.That(PassedOf(result),  Is.SupersetOf(before),      Steps(result));
 
             });
 
