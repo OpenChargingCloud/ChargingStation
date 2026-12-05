@@ -1762,6 +1762,15 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(result["ocpp"]?["answer"]?[0]?.Value<Int32>(), Is.EqualTo(3), steps);
                 Assert.That(steps,                                        Does.Match(@"Answered after \d+ ms: \[3,""test-"));
 
+                // Each step with its stage: the host key shown is the server's
+                // authentication, the subsystem taken the handshake.
+                Assert.That(result["failedAt"],                           Is.Null);
+                Assert.That(result["steps"]!.Select(step => step.Value<String>("stage")), Has.None.Null, steps);
+                Assert.That(result["steps"]!.First(step => step.Value<String>("text")!.Contains(csms!.Fingerprint)).Value<String>("stage"),
+                            Is.EqualTo(ChargingStation.TestStages.ServerAuthentication));
+                Assert.That(result["steps"]!.First(step => step.Value<String>("text")!.Contains("took ocpp2.1")).Value<String>("stage"),
+                            Is.EqualTo(ChargingStation.TestStages.Handshake));
+
             });
 
         }

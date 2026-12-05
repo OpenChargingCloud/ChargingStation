@@ -361,6 +361,157 @@ namespace cloud.charging.open.ChargingStation.Tests
         #endregion
 
 
+        #region (private) StagesOf(Result)
+
+        /// <summary>
+        /// The stages of the steps of a test, in the order they were said.
+        /// </summary>
+        private static String?[] StagesOf(JObject Result)
+            => [.. Result["steps"]!.Select(step => step.Value<String>("stage"))];
+
+        #endregion
+
+        #region EveryStepOfATestThatGetsThroughHasItsStage_InTheOrderTheyAreGoneThrough()
+
+        /// <summary>
+        /// Every step says the stage it belongs to (CSMS Migration, section
+        /// 5.1), the stages come in the order a connection goes through them,
+        /// and a test that got through ended at none.
+        /// </summary>
+        [Test]
+        public async Task EveryStepOfATestThatGetsThroughHasItsStage_InTheOrderTheyAreGoneThrough()
+        {
+
+            ABackEndThatAnswers(Answers.TheTime);
+
+            var result  = await Test();
+            var stages  = StagesOf(result);
+
+            String[] order = [ ChargingStation.TestStages.Configuration,
+                               ChargingStation.TestStages.NameResolution,
+                               ChargingStation.TestStages.Connection,
+                               ChargingStation.TestStages.ServerAuthentication,
+                               ChargingStation.TestStages.ClientAuthentication,
+                               ChargingStation.TestStages.Handshake,
+                               ChargingStation.TestStages.Probe,
+                               ChargingStation.TestStages.Close ];
+
+            Assert.Multiple(() => {
+
+                Assert.That(result.Value<Boolean>("ok"),  Is.True,  Steps(result));
+                Assert.That(result["failedAt"],           Is.Null,  "A test that got through ended at a stage.");
+                Assert.That(stages,                       Has.None.Null,  "A step said no stage.");
+                Assert.That(stages.Distinct(),            Is.SubsetOf(order));
+
+                Assert.That(stages.Select(stage => Array.IndexOf(order, stage)),
+                            Is.Ordered,
+                            $"The stages are not in the order they are gone through: {String.Join(", ", stages)}");
+
+                Assert.That(stages, Does.Contain(ChargingStation.TestStages.Configuration).
+                                    And.Contain(ChargingStation.TestStages.Connection).
+                                    And.Contain(ChargingStation.TestStages.Handshake).
+                                    And.Contain(ChargingStation.TestStages.Probe).
+                                    And.Contain(ChargingStation.TestStages.Close));
+
+                Assert.That(result["steps"]!.FirstOrDefault(step => step.Value<String>("text")!.StartsWith("Connected"))?.Value<String>("stage"),
+                            Is.EqualTo(ChargingStation.TestStages.Handshake), Steps(result));
+
+                Assert.That(result["steps"]!.FirstOrDefault(step => step.Value<String>("text")!.StartsWith("A TCP connection"))?.Value<String>("stage"),
+                            Is.EqualTo(ChargingStation.TestStages.Connection), Steps(result));
+
+            });
+
+        }
+
+        #endregion
+
+        #region ATestThatFails_SaysTheStageItEndedAt(...)
+
+        /// <summary>
+        /// A test that does not get through says where it ended: a request no
+        /// test asks in the configuration, nothing listening at the TCP
+        /// connection, a back end that does not answer at the probe - though
+        /// its error is said after the close.
+        /// </summary>
+        [TestCase("configuration")]
+        [TestCase("connection")]
+        [TestCase("probe")]
+        public async Task ATestThatFails_SaysTheStageItEndedAt(String Where)
+        {
+
+            ChargingStation.TestAnswerWithin = TimeSpan.FromMilliseconds(600);
+
+            var (result, endedAt) = Where switch {
+
+                "configuration"  => (await WithABackEnd(Answers.TheTime, () => Test("bootNotification")),
+                                     ChargingStation.TestStages.Configuration),
+
+                "connection"     => (await station!.TestConnection(I18NString.Create("Nobody"), $"ws://127.0.0.1:{TestPorts.Free()}/cs001", "CSMS"),
+                                     ChargingStation.TestStages.Connection),
+
+                _                => (await WithABackEnd(Answers.Nothing, () => Test()),
+                                     ChargingStation.TestStages.Probe)
+
+            };
+
+            Assert.Multiple(() => {
+
+                Assert.That(result.Value<Boolean>("ok"),         Is.False,               Steps(result));
+                Assert.That(result.Value<String>("failedAt"),    Is.EqualTo(endedAt),    Steps(result));
+                Assert.That(StagesOf(result),                    Has.None.Null,          "A step said no stage.");
+
+                Assert.That(result["steps"]!.First(step => step.Value<String>("level") == "error").Value<String>("stage"),
+                            Is.EqualTo(endedAt),
+                            "The first error is not of the stage the test ended at.");
+
+            });
+
+        }
+
+        private Task<JObject> WithABackEnd(Answers Answers, Func<Task<JObject>> Run)
+        {
+            ABackEndThatAnswers(Answers);
+            return Run();
+        }
+
+        #endregion
+
+        #region AServerThatDoesNotLetTheStationIn_EndsTheTestAtClientAuthentication()
+
+        /// <summary>
+        /// A server that asks for credentials the station does not show: the
+        /// TCP connection was made, and the test ended at ClientAuthentication.
+        /// </summary>
+        [Test]
+        public async Task AServerThatDoesNotLetTheStationIn_EndsTheTestAtClientAuthentication()
+        {
+
+            var port    = TestPorts.Free();
+            var server  = new WebSocketServer(HTTPPort:               port,
+                                              RequireAuthentication:  true,
+                                              AutoStart:              true);
+
+            try
+            {
+
+                var result = await station!.TestConnection(I18NString.Create("Asks for a password"), $"ws://127.0.0.1:{port}/cs001", "CSMS");
+
+                Assert.Multiple(() => {
+                    Assert.That(result.Value<Boolean>("ok"),       Is.False,                                                Steps(result));
+                    Assert.That(result.Value<String>("failedAt"),  Is.EqualTo(ChargingStation.TestStages.ClientAuthentication),  Steps(result));
+                });
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+        }
+
+        #endregion
+
+
         #region TheCommandLineTestsAConnectionThatIsWrittenDown()
 
         /// <summary>
