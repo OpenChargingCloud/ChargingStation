@@ -82,7 +82,7 @@ namespace cloud.charging.open.ChargingStation
         internal TimeSpan  SessionStopRetry     { get; set; } = TimeSpan.FromSeconds(5);
 
         private readonly ConcurrentDictionary<Byte, String>         signing        = [];
-        private readonly ConcurrentDictionary<Byte, SemaphoreSlim>  signingGates   = [];
+        private readonly Dictionary<Byte, Task>                     signingTails   = [];
         private readonly ConcurrentDictionary<Task, Byte>           signingTasks   = [];
         private readonly CancellationTokenSource                    signingStops   = new ();
 
@@ -443,46 +443,68 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
-        #region (private) Signing(EVSEId, Work)
+        #region (internal) Signing(EVSEId, Work)
 
         /// <summary>
         /// Do what the meter of an EVSE is told, one thing after the other for
-        /// that EVSE and beside everything else - and nothing after the station
-        /// began to stop.
+        /// that EVSE, in the order it was given, and beside everything else -
+        /// and nothing after the station began to stop. Each work follows the
+        /// one given before it for the same EVSE: the end of a transaction,
+        /// given after the end of its signed session, is told only once its
+        /// meter signed it (ChargingStation.Transactions.cs).
         /// </summary>
-        private void Signing(Byte        EVSEId,
-                             Func<Task>  Work)
+        internal void Signing(Byte        EVSEId,
+                              Func<Task>  Work)
         {
 
             if (signingStops.IsCancellationRequested)
                 return;
 
-            var gate = signingGates.GetOrAdd(EVSEId, _ => new SemaphoreSlim(1, 1));
+            Task task;
 
-            var task = Task.Run(async () => {
+            lock (signingTails)
+            {
 
-                await gate.WaitAsync();
+                var before = signingTails.TryGetValue(EVSEId, out var tail)
+                                 ? tail
+                                 : Task.CompletedTask;
 
-                try
-                {
-                    await Work();
-                }
-                catch (OperationCanceledException) when (signingStops.IsCancellationRequested)
-                { }
-                catch (Exception e)
-                {
-                    Log.Warning($"EVSE {EVSEId}: telling its meter about a session failed: {e.Message}", "meter", "sessions");
-                }
-                finally
-                {
-                    gate.Release();
-                }
+                task = before.ContinueWith(async _ => {
 
-            });
+                                   try
+                                   {
+                                       await Work();
+                                   }
+                                   catch (OperationCanceledException) when (signingStops.IsCancellationRequested)
+                                   { }
+                                   catch (Exception e)
+                                   {
+                                       Log.Warning($"EVSE {EVSEId}: telling its meter about a session failed: {e.Message}", "meter", "sessions");
+                                   }
+
+                               },
+                               CancellationToken.None,
+                               TaskContinuationOptions.DenyChildAttach,
+                               TaskScheduler.Default).Unwrap();
+
+                signingTails[EVSEId] = task;
+
+            }
 
             signingTasks[task] = EVSEId;
 
-            _ = task.ContinueWith(done => signingTasks.TryRemove(done, out _), TaskScheduler.Default);
+            _ = task.ContinueWith(done => {
+
+                    signingTasks.TryRemove(done, out _);
+
+                    // The last one given for this EVSE: nothing to follow any more.
+                    lock (signingTails)
+                    {
+                        if (signingTails.TryGetValue(EVSEId, out var tail) && tail == done)
+                            signingTails.Remove(EVSEId);
+                    }
+
+                }, TaskScheduler.Default);
 
         }
 

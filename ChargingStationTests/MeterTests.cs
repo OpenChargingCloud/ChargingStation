@@ -1076,6 +1076,40 @@ namespace cloud.charging.open.ChargingStation.Tests
         }
 
         /// <summary>
+        /// What the meter of an EVSE is told is done in the order it was given:
+        /// the end of a transaction is told after its meter signed the session,
+        /// as it was given after it - and not before, where the thread pool
+        /// happened to start it first.
+        /// </summary>
+        [Test]
+        public async Task WhatTheMeterOfAnEVSEIsTold_IsDoneInTheOrderItWasGiven()
+        {
+
+            for (var round = 1; round <= 5; round++)
+            {
+
+                var held  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var done  = new System.Collections.Concurrent.ConcurrentQueue<Int32>();
+
+                Station.Signing(1, () => held.Task);
+
+                for (var i = 0; i < 200; i++)
+                {
+                    var n = i;
+                    Station.Signing(1, () => { done.Enqueue(n); return Task.CompletedTask; });
+                }
+
+                held.SetResult();
+
+                await Until(() => done.Count == 200, () => $"round {round}: only {done.Count} of 200 were done");
+
+                Assert.That(done, Is.EqualTo(Enumerable.Range(0, 200)), $"round {round}: done out of order: " + String.Join(",", done.Take(30)));
+
+            }
+
+        }
+
+        /// <summary>
         /// The end of the transaction of a signed session carries what the
         /// meter signed: OCPP 2.1 as the signedMeterValue of its last reading,
         /// OCPP 1.6 as the transactionData of its StopTransaction - and the
