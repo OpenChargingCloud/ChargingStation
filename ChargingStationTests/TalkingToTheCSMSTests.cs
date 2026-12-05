@@ -102,6 +102,12 @@ namespace cloud.charging.open.ChargingStation.Tests
             public String           CardStatus     { get; set; } = "Accepted";
 
             /// <summary>
+            /// The transactionId its answer to the next StartTransaction of OCPP
+            /// 1.6 gives: counted on from there.
+            /// </summary>
+            public Int32            NextTransactionId  { get; set; } = 4711;
+
+            /// <summary>
             /// A CSMS listening on the given port, or on a free one.
             /// </summary>
             /// <param name="Port">A port nothing listens on yet, for a CSMS that comes after the station connected to it.</param>
@@ -172,6 +178,18 @@ namespace cloud.charging.open.ChargingStation.Tests
                            "Authorize"         => new JObject(
                                                       new JProperty("idTagInfo",    new JObject(new JProperty("status", CardStatus))),
                                                       new JProperty("idTokenInfo",  new JObject(new JProperty("status", CardStatus)))
+                                                  ),
+
+                           // OCPP 1.6 gives a transaction its id; OCPP 2.1 is
+                           // told the station's, and says what it makes of
+                           // the token.
+                           "StartTransaction"  => new JObject(
+                                                      new JProperty("transactionId", NextTransactionId++),
+                                                      new JProperty("idTagInfo",     new JObject(new JProperty("status", CardStatus)))
+                                                  ),
+
+                           "TransactionEvent"  => new JObject(
+                                                      new JProperty("idTokenInfo",   new JObject(new JProperty("status", CardStatus)))
                                                   ),
 
                            _                   => new JObject()

@@ -1765,7 +1765,7 @@ namespace cloud.charging.open.ChargingStation
             #region Who is charging
 
             if (Change.HasFlag(EVSEChange.Hardware))
-                StopAllSessions("the EVSEs of this station were changed");
+                StopAllSessions("the EVSEs of this station were changed", TransactionStop.Removed);
 
             else
                 foreach (var evseId in WasCharging)
@@ -1777,7 +1777,7 @@ namespace cloud.charging.open.ChargingStation
                     {
                         if (sessions.TryRemove(evseId, out var gone))
                         {
-                            SessionEnded(evseId);
+                            SessionEnded(evseId, TransactionStop.Removed);
                             Log.Notice($"The session at EVSE {evseId} was ended: {gone} - that EVSE is no longer there.", "kiosk");
                         }
                         continue;
@@ -2027,6 +2027,10 @@ namespace cloud.charging.open.ChargingStation
             chargePoint.    OfflineQueue      = ocppQueue16;
             chargingStation.OfflineQueue      = ocppQueue21;
             chargingStation.VariableMonitors  = ocppMonitors;
+
+            // What the queues hold of the station's transactions is the
+            // station's to send - see ChargingStation.Transactions.cs.
+            AttachTransactions(chargePoint, chargingStation);
 
             // Every back end this station connects to is connected to again after a drop,
             // and until it answers at all: the node gives each client the

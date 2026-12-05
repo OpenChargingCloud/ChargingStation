@@ -319,7 +319,7 @@ namespace cloud.charging.open.ChargingStation
         {
 
             if (Interlocked.Exchange(ref endSessionsForRestart, 0) == 1)
-                StopAllSessions("this station restarts at once");
+                StopAllSessions("this station restarts at once", TransactionStop.ImmediateReset);
 
             RestartIfIdle();
 

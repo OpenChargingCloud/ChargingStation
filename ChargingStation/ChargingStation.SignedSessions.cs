@@ -102,15 +102,31 @@ namespace cloud.charging.open.ChargingStation
         #region (private) SessionBegan(EVSEId)
 
         /// <summary>
-        /// A session began at an EVSE: tell its meter, where it signs sessions.
+        /// A session began at an EVSE: tell its meter, where it signs sessions,
+        /// and the back end, as a transaction - see ChargingStation.Transactions.cs.
         /// </summary>
         private void SessionBegan(Byte EVSEId)
         {
 
-            if (!sessions.TryGetValue(EVSEId, out var session) ||
-                MeterOf(EVSEId) is not EVSEMeter meter      ||
-                metersFile.MeterOf(EVSEId) is not MeterConfiguration configuration)
+            if (!sessions.TryGetValue(EVSEId, out var session))
                 return;
+
+            TransactionBegan(EVSEId, session, BeginSigning(EVSEId, session));
+
+        }
+
+        /// <summary>
+        /// Tell the meter of an EVSE that a session began, where it signs
+        /// sessions, answering the id of the session it signs; null where it
+        /// signs none.
+        /// </summary>
+        private String? BeginSigning(Byte             EVSEId,
+                                     ChargingSession  session)
+        {
+
+            if (MeterOf(EVSEId) is not EVSEMeter meter ||
+                metersFile.MeterOf(EVSEId) is not MeterConfiguration configuration)
+                return null;
 
             var (type, identification) = IdentificationOf(session);
 
@@ -131,6 +147,8 @@ namespace cloud.charging.open.ChargingStation
 
             Signing(EVSEId, () => Begin(meter, signed));
 
+            return signed.Id;
+
         }
 
         #endregion
@@ -138,21 +156,27 @@ namespace cloud.charging.open.ChargingStation
         #region (private) SessionEnded(EVSEId)
 
         /// <summary>
-        /// The session at an EVSE ended: have its meter end it too, and sign it.
+        /// The session at an EVSE ended: have its meter end it too, and sign it,
+        /// and tell the back end, once the meter is done - see
+        /// ChargingStation.Transactions.cs.
         /// </summary>
-        private void SessionEnded(Byte EVSEId)
+        /// <param name="EVSEId">The EVSE.</param>
+        /// <param name="Why">Why it ended.</param>
+        private void SessionEnded(Byte             EVSEId,
+                                  TransactionStop  Why   = TransactionStop.Local)
         {
+
+            var stopped = TimeProvider.GetUtcNow();
+            var signs   = signing.TryRemove(EVSEId, out var id) &&
+                          SignedSessions.Of(id) is SignedSession;
+
+            if (signs)
+                Signing(EVSEId, () => End(EVSEId, id!, stopped));
+
+            TransactionEnded(EVSEId, Why, stopped, WaitsForTheMeter: signs);
 
             // The last one a restart waited for: see ChargingStation.Reset.cs.
             RestartIfIdle();
-
-            if (!signing.TryRemove(EVSEId, out var id) ||
-                SignedSessions.Of(id) is not SignedSession signed)
-                return;
-
-            var stopped = TimeProvider.GetUtcNow();
-
-            Signing(EVSEId, () => End(EVSEId, signed.Id, stopped));
 
         }
 

@@ -35,6 +35,7 @@ using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.EVSEs;
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Meters;
+using cloud.charging.open.ChargingStation.Transactions;
 using cloud.charging.open.ChargingStation.RFID;
 using cloud.charging.open.ChargingStation.ISO15118;
 using cloud.charging.open.protocols.OCPP.Node;
@@ -553,6 +554,16 @@ namespace cloud.charging.open.ChargingStation
             this.keyPinning       = NewKeyPinning();
             OCPPConnecting.MakeTLSClientSource();
 
+            // The transactions told to the back end over OCPP, beside the
+            // configuration - see ChargingStation.Transactions.cs.
+            this.Transactions   = new TransactionStore(
+                                      System.IO.Path.Combine(
+                                          System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.ConfigFile.Path)) ?? ".",
+                                          TransactionStore.DefaultFileName
+                                      ),
+                                      unreadable => this.Log.Warning(unreadable, "ocpp", "transactions")
+                                  );
+
             this.SignedSessions = new SignedSessionStore(
                                       System.IO.Path.Combine(
                                           System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.ConfigFile.Path)) ?? ".",
@@ -873,6 +884,10 @@ namespace cloud.charging.open.ChargingStation
             (cs01, cs02) = BuildOCPPNodes(this.EVSEs);
 
             this.Log.Info($"OCPP 1.6 charge point '{cs01.Id}' and OCPP 2.1 charging station '{cs02.Id}' are set up with {this.EVSEs.Count} EVSE(s).", "ocpp");
+
+            // What was running when the station last stopped is over: ended as
+            // a power loss, and told, with any end that was not told then.
+            EndTransactionsOfBefore();
 
             // The port a CSMS or a local controller connects to, where the station
             // cannot connect to them: after the nodes, because its servers are

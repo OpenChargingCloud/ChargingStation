@@ -951,7 +951,8 @@ namespace cloud.charging.open.ChargingStation
         /// say which of the new ones it belongs to - EVSE 2 may have become a
         /// different socket, or stopped existing.
         /// </remarks>
-        private void StopAllSessions(String Why)
+        private void StopAllSessions(String           Why,
+                                     TransactionStop  Stop)
         {
 
             if (sessions.IsEmpty)
@@ -962,7 +963,7 @@ namespace cloud.charging.open.ChargingStation
             foreach (var evseId in sessions.Keys)
             {
                 SetCharging(evseId, false);
-                SessionEnded(evseId);
+                SessionEnded(evseId, Stop);
             }
 
             sessions.Clear();

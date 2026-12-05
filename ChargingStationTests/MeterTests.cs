@@ -31,6 +31,10 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 using cloud.charging.open.ChargingStation.Meters;
 
+using I18NString  = org.GraphDefined.Vanaheimr.Illias.I18NString;
+using URL         = org.GraphDefined.Vanaheimr.Hermod.HTTP.URL;
+using CSMS        = cloud.charging.open.ChargingStation.Tests.TalkingToTheCSMSTests.CSMS;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation.Tests
@@ -1068,6 +1072,85 @@ namespace cloud.charging.open.ChargingStation.Tests
                             "the meters' JSON - and so its event - does not say the session was signed");
 
             });
+
+        }
+
+        /// <summary>
+        /// The end of the transaction of a signed session carries what the
+        /// meter signed: OCPP 2.1 as the signedMeterValue of its last reading,
+        /// OCPP 1.6 as the transactionData of its StopTransaction - and the
+        /// reading at its end is the one the meter signed
+        /// (Node-Connections-Concept.md 3.6.10, round T1).
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ASignedSession_EndsItsTransaction_WithWhatTheMeterSigned(String Version)
+        {
+
+            var signer = new SigningMeter();
+
+            await using var meter  = await MeterOnTheBench.Serving(pki, signer);
+            await using var csms   = new CSMS();
+
+            await SignedBy(meter);
+
+            Assert.That(Station.Connections.TryAddConnection(I18NString.Create($"A CSMS of OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{csms.Port}/cs001"), "CSMS", true, null, null,
+                                                             out var connection, out var error, OCPPVersion: Version),
+                        Is.True, error);
+
+            _ = Station.SendBootNotifications();
+
+            await Until(() => Station.RegistrationJSON()[Version]?["state"]?.Value<String>() == "Accepted",
+                        () => $"the station did not register: {Station.OutboundConnections.GetValueOrDefault(connection!)}, {Station.RegistrationJSON().ToString(Newtonsoft.Json.Formatting.None)}, {csms.Requests("BootNotification").Length} BootNotification(s)");
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => Latest()?.State == SignedSessionState.Running, "the meter was not told the session began: " + Latest()?.ToJSON());
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => Latest()?.State == SignedSessionState.Signed, "the session was not signed: " + Latest()?.ToJSON());
+
+            var document = Latest()!.Document;
+
+            Assert.That(document, Is.Not.Null.And.Not.Empty, "the meter signed nothing");
+
+            if (Version == "2.1")
+            {
+
+                await Until(() => csms.Requests("TransactionEvent").Length >= 2,
+                            () => "the CSMS was not told the transaction ended: " + String.Join(", ", csms.Requests("TransactionEvent").Select(request => request.ToString(Newtonsoft.Json.Formatting.None))));
+
+                var ended   = (JObject) csms.Requests("TransactionEvent")[1][3];
+                var sampled = ended["meterValue"]?[0]?["sampledValue"]?[0] as JObject;
+
+                Assert.Multiple(() => {
+                    Assert.That(ended.Value<String>("eventType"),                                   Is.EqualTo("Ended"));
+                    Assert.That(sampled?.Value<Decimal>("value"),                                   Is.EqualTo(112500m), "the end is not the reading the meter signed");
+                    Assert.That(sampled?["context"]?.Value<String>(),                               Is.EqualTo("Transaction.End"));
+                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("signedMeterData"),     Is.EqualTo(document));
+                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("encodingMethod"),      Is.EqualTo("OCMF"));
+                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("publicKey"),           Is.EqualTo(SigningMeter.PublicKey));
+                });
+
+            }
+            else
+            {
+
+                await Until(() => csms.Requests("StopTransaction").Length >= 1,
+                            () => "the CSMS was not told the transaction stopped: " + String.Join(", ", csms.Requests("StartTransaction").Select(request => request.ToString(Newtonsoft.Json.Formatting.None))));
+
+                var stopped = (JObject) csms.Requests("StopTransaction")[0][3];
+                var sampled = stopped["transactionData"]?[0]?["sampledValue"]?[0] as JObject;
+
+                Assert.Multiple(() => {
+                    Assert.That(stopped.Value<Int64>("transactionId"),  Is.EqualTo(4711));
+                    Assert.That(stopped.Value<Int64>("meterStop"),      Is.EqualTo(112500), "the end is not the reading the meter signed");
+                    Assert.That(sampled?.Value<String>("format"),       Is.EqualTo("SignedData"));
+                    Assert.That(sampled?.Value<String>("value"),        Is.EqualTo(document));
+                });
+
+            }
 
         }
 
