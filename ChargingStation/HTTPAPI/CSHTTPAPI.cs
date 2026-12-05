@@ -142,6 +142,9 @@ namespace cloud.charging.open.ChargingStation
             AddHandler(HTTPPath.Root + "v1/configuration/power",      GetPowerConfiguration,        HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/power",      PutPowerConfiguration,        HTTPMethod.PUT);
 
+            AddHandler(HTTPPath.Root + "v1/configuration/meterValues", GetMeterValuesConfiguration, HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/meterValues", PutMeterValuesConfiguration, HTTPMethod.PUT);
+
             AddHandler(HTTPPath.Root + "v1/configuration/display",    GetDisplayConfiguration,      HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/display",    PutDisplayConfiguration,      HTTPMethod.PUT);
 
@@ -1038,6 +1041,49 @@ namespace cloud.charging.open.ChargingStation
 
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK, Station.PowerConfigurationJSON())
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetMeterValuesConfiguration(Request) / PutMeterValuesConfiguration(Request)
+
+        /// <summary>
+        /// GET /api/v1/configuration/meterValues: what the owner of a transaction
+        /// is told of the meter while it runs - how often, which measurands -,
+        /// and what this station's meters measure.
+        /// </summary>
+        private Task<HTTPResponse> GetMeterValuesConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(StationAccess.Meters), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.MeterValuesJSON())
+                   );
+
+        }
+
+        /// <summary>
+        /// PUT /api/v1/configuration/meterValues with {"interval": 60}, and or
+        /// {"measurands": ["Energy.Active.Import.Register", "Power.Active.Import"]}.
+        /// </summary>
+        private Task<HTTPResponse> PutMeterValuesConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(StationAccess.Meters), true, out _, out var refused))
+                return Task.FromResult(refused);
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return Task.FromResult(errorResponse);
+
+            if (!Station.TryUpdateMeterValues(json, out var error, out var notSaved))
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.MeterValuesJSON())
                    );
 
         }

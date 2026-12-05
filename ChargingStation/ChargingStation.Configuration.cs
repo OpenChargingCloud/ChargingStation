@@ -2001,6 +2001,12 @@ namespace cloud.charging.open.ChargingStation
             // ChargingStation.MeterComponents.cs.
             AttachTheMeterComponents(chargingStation);
 
+            // What the owner of a transaction is told of the meter while it
+            // runs: MeterValueSampleInterval and MeterValuesSampledData of
+            // OCPP 1.6, SampledDataCtrlr of OCPP 2.1 - see
+            // ChargingStation.MeterValues.cs.
+            AttachMeterValues(chargePoint, chargingStation);
+
             // A Reset is the station's to answer: what a restart is, and
             // whether it waits for a session - see ChargingStation.Reset.cs.
             AttachReset(chargePoint, chargingStation);

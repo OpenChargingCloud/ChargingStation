@@ -239,6 +239,26 @@ export interface MeterLink {
 }
 
 /** The meters page's: each EVSE's meter, and the identities a meter can be shown. */
+/**
+ * What the owner of a transaction is told of the meter while the transaction
+ * runs: every interval seconds - 0 for never - the measurands listed, of
+ * those the station's meters measure. Over OCPP 1.6 MeterValueSampleInterval
+ * and MeterValuesSampledData, over 2.1 SampledDataCtrlr's TxUpdatedInterval
+ * and TxUpdatedMeasurands.
+ */
+export interface MeterValuesConfiguration {
+    interval:     number;
+    measurands:   string[];
+    supported:    string[];
+    maxInterval:  number;
+}
+
+/** What a PUT to the meter values carries; what is left out stays. */
+export interface MeterValuesUpdate {
+    interval?:    number;
+    measurands?:  string[];
+}
+
 export interface MetersConfiguration {
     meters:      MeterLink[];
     identities:  MeterIdentity[];
@@ -891,6 +911,12 @@ export const api = {
         ask:     (ask: ModbusAsk)        => request<ModbusAnswer>('POST', '/meters/modbus', ask, 30_000),
         /** The charging sessions the meters signed, or were to sign - with their documents. */
         sessions: ()                     => request<SignedSessions>('GET', '/meters/sessions')
+    },
+
+    /** What the owner of a transaction is told of the meter while it runs - "meters:read" and "meters:edit". */
+    meterValues: {
+        get:   ()                           => request<MeterValuesConfiguration>('GET', '/configuration/meterValues'),
+        save:  (update: MeterValuesUpdate)  => request<MeterValuesConfiguration>('PUT', '/configuration/meterValues', update)
     },
 
     // The credentials and the connections - api.authentications and

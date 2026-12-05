@@ -724,6 +724,11 @@ namespace cloud.charging.open.ChargingStation
             this.webPayments  = configuration.WebPayments;
             this.Display      = configuration.Display ?? new DisplayConfiguration();
 
+            // What the owner of a transaction is told while it runs - see
+            // ChargingStation.MeterValues.cs.
+            this.MeterValuesInterval_s  = configuration.MeterValues?.Interval_s ?? 0;
+            this.MeterValuesMeasurands  = configuration.MeterValues?.Measurands ?? MeterValuesConfiguration.DefaultMeasurands;
+
             if (Display.DimsAtNight)
                 this.Log.Info($"The display is {Display}.", "kiosk", "config");
 

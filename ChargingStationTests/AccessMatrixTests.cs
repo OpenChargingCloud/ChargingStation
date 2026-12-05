@@ -103,6 +103,10 @@ namespace cloud.charging.open.ChargingStation.Tests
             ("GET",    "api/v1/configuration/meters",                    Everybody),
             ("PUT",    "api/v1/configuration/meters",                    TheInstaller),
 
+            // What the owner of a transaction is told of the meter while it runs.
+            ("GET",    "api/v1/configuration/meterValues",               Everybody),
+            ("PUT",    "api/v1/configuration/meterValues",               TheInstaller),
+
             // Let in at the door to read; a write is let in further on, by
             // what the body asks - see MeterTests.
             ("POST",   "api/v1/meters/modbus",                           Everybody),

@@ -14,13 +14,25 @@ import { asked, change, field, open, refused, submit, type, until, type Asked } 
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { MeterLink, MetersConfiguration, MeterUpdate, ModbusAsk } from '../api/client.ts';
+import type { MeterLink, MetersConfiguration, MeterUpdate, MeterValuesConfiguration, MeterValuesUpdate, ModbusAsk } from '../api/client.ts';
 
 const { metersPage, registerValues } = await import('./meters.ts');
 const { unsaved }                    = await import('@node/unsaved');
 
 
 let held: MetersConfiguration;
+
+/** What the owner of a transaction is told while it runs, as the stand-in station holds it. */
+let heldValues: MeterValuesConfiguration;
+
+function someValues(): MeterValuesConfiguration {
+    return {
+        interval:     0,
+        measurands:   [ 'Energy.Active.Import.Register' ],
+        supported:    [ 'Energy.Active.Import.Register', 'Energy.Active.Export.Register', 'Power.Active.Import', 'Current.Import', 'Voltage', 'Frequency' ],
+        maxInterval:  86400
+    };
+}
 
 function aMeter(EVSE: number, Label: string, Host: string | null): MeterLink {
     return {
@@ -76,6 +88,18 @@ function station({ method, path, body }: Asked): unknown {
     if (path === '/configuration/meters')
         return held;
 
+    if (path === '/configuration/meterValues' && method === 'PUT') {
+        const update = body as MeterValuesUpdate;
+        // MeterValuesConfiguration.cs: 0 to 86400 seconds.
+        if ((update.interval ?? 0) > 86400)
+            return refused(400, `'interval' is ${update.interval}, which is more than 86400 seconds.`);
+        heldValues = { ...heldValues, interval: update.interval ?? heldValues.interval, measurands: update.measurands ?? heldValues.measurands };
+        return heldValues;
+    }
+
+    if (path === '/configuration/meterValues')
+        return heldValues;
+
     if (path === '/status/meters')
         return { meters: [ { evse: 1, label: 'A', endpoint: { host: '10.0.0.5', port: 802, unit: 1 }, state: 'noIdentity',
                              since: '2026-10-19T10:00:00.000Z', error: 'There is no TLS identity in this station\'s certificate store whose certificate carries a SunSpec role.' },
@@ -115,7 +139,8 @@ function station({ method, path, body }: Asked): unknown {
 const everything = [ 'meters:read', 'meters:edit', 'meters:run' ];
 
 async function opened(Permissions = everything, Station = aStation()): Promise<HTMLElement> {
-    held = Station;
+    held       = Station;
+    heldValues = someValues();
     return open(metersPage, '/configuration/meters', Permissions, station, root => root.querySelector('#panel-evse-1') !== null);
 }
 
@@ -124,9 +149,67 @@ const client  = (EVSE: number) => `#modbus-form-${EVSE}`;
 const panel   = (root: HTMLElement, EVSE: number) => root.querySelector<HTMLElement>(`#panel-evse-${EVSE}`)!;
 const saved   = (root: HTMLElement, EVSE = 1) => root.querySelector(`${form(EVSE)} .form-notice`)?.textContent === 'Saved.';
 const sent    = <T>(Path: string) => asked.filter(one => one.path === Path && one.method !== 'GET').map(one => one.body as T);
+const values  = '#meter-values-form';
+const boxes   = (root: HTMLElement) => [...root.querySelectorAll<HTMLInputElement>(`${values} input[name="measurand"]`)];
 
 
 describe('the Meters page', () => {
+
+    it('says what the owner of a transaction is told while it runs, and saves how often and what', async () => {
+
+        const root = await opened();
+
+        await until(() => root.querySelector(values) !== null, 'what is told while a transaction runs is not shown');
+
+        assert.equal(field(root, values, 'interval').value, '0');
+        assert.deepEqual(boxes(root).filter(box => box.checked).map(box => box.value), [ 'Energy.Active.Import.Register' ]);
+        assert.equal(boxes(root).length, 6, 'not every measurand the station measures is offered');
+
+        type(field(root, values, 'interval'), ' 60 ');
+        boxes(root).find(box => box.value === 'Power.Active.Import')!.click();
+
+        submit(root, values);
+        await until(() => root.querySelector(`${values} .form-notice`)?.textContent === 'Saved.', 'not saved');
+
+        assert.deepEqual(sent<MeterValuesUpdate>('/configuration/meterValues'),
+                         [ { interval: 60, measurands: [ 'Energy.Active.Import.Register', 'Power.Active.Import' ] } ]);
+        assert.equal(field(root, values, 'interval').value, '60', 'the page does not show what was saved');
+        assert.equal(sent<MeterUpdate>('/configuration/meters').length, 0, 'a meter was saved along');
+
+    });
+
+    it('sends no interval that is none, and keeps one the station refused typed with why', async () => {
+
+        const root = await opened();
+        await until(() => root.querySelector(values) !== null, 'what is told while a transaction runs is not shown');
+
+        const error = () => root.querySelector(`${values} .form-error`)?.textContent ?? '';
+
+        type(field(root, values, 'interval'), '1.5');
+        submit(root, values);
+
+        await until(() => error() !== '', 'an interval that is none was not refused');
+        assert.match(error(), /whole number/);
+        assert.equal(sent('/configuration/meterValues').length, 0, 'an interval that is none was sent');
+
+        type(field(root, values, 'interval'), '90000');
+        submit(root, values);
+
+        await until(() => /more than 86400/.test(error()), 'the refusal was not said');
+        assert.equal(field(root, values, 'interval').value, '90000', 'what was typed went');
+
+    });
+
+    it('offers nothing to change of it to somebody who may only read the meters', async () => {
+
+        const root = await opened([ 'meters:read' ]);
+        await until(() => root.querySelector(values) !== null, 'what is told while a transaction runs is not shown');
+
+        assert.equal(field(root, values, 'interval').disabled, true);
+        assert.ok(boxes(root).every(box => box.disabled), 'a measurand can be ticked');
+        assert.equal(root.querySelector(`${values} button[type="submit"]`), null, 'it offers a save');
+
+    });
 
     it('lists the sessions the meter of an EVSE signed, with what ChargyCore said, and why one is not signed', async () => {
 

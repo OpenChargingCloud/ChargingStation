@@ -189,6 +189,10 @@ namespace cloud.charging.open.ChargingStation
                     if (owner is not null)
                         QueueStart(transaction.Id, owner.Value.Peer, owner.Value.Connection);
 
+                    // Its meter values while it runs, where the station is set
+                    // to tell them - see ChargingStation.MeterValues.cs.
+                    StartSampling(transaction);
+
                 }
 
                 Log.Info(
@@ -257,6 +261,8 @@ namespace cloud.charging.open.ChargingStation
 
             if (ended is null)
                 return;
+
+            StopSampling(ended.Id);
 
             // After what the meter is told of the session at this EVSE: the
             // same EVSE's work is done one thing after the other.
@@ -613,6 +619,7 @@ namespace cloud.charging.open.ChargingStation
             }
 
             var started   = eventType == OCPPv2_1.TransactionEvents.Started;
+            var updated   = eventType == OCPPv2_1.TransactionEvents.Updated;
             var evse      = payload["evse"]!.Value<Byte>();
             var connector = payload["connector"]?.Type == JTokenType.Integer ? payload["connector"]!.Value<Byte>() : (Byte) 1;
             var stop      = Enum.TryParse<TransactionStop>(payload["stopReason"]?.Value<String>(), out var why) ? why : TransactionStop.Local;
@@ -621,7 +628,9 @@ namespace cloud.charging.open.ChargingStation
                                 ? new OCPPv2_1.IdToken(token, OCPPv2_1.IdTokenType.Parse(payload["tokenType"]?.Value<String>() ?? "ISO14443"))
                                 : new OCPPv2_1.IdToken("",    OCPPv2_1.IdTokenType.NoAuthorization);
 
-            var meterValues = payload["meter_Wh"]?.Type is JTokenType.Float or JTokenType.Integer
+            var meterValues = updated
+                                  ? SampledValues21(payload, timestamp)
+                                  : payload["meter_Wh"]?.Type is JTokenType.Float or JTokenType.Integer
                                   ? new[] {
                                         new OCPPv2_1.MeterValue(
                                             timestamp,
@@ -644,7 +653,9 @@ namespace cloud.charging.open.ChargingStation
                                      Node,
                                      eventType,
                                      timestamp,
-                                     started
+                                     updated
+                                         ? OCPPv2_1.TriggerReason.MeterValuePeriodic
+                                         : started
                                          ? payload["method"]?.Value<String>() == nameof(AuthorizationMethod.Remote)
                                                ? OCPPv2_1.TriggerReason.RemoteStart
                                                : OCPPv2_1.TriggerReason.Authorized
@@ -656,8 +667,8 @@ namespace cloud.charging.open.ChargingStation
                                      payload["seqNo"]!.Value<UInt32>(),
                                      new OCPPv2_1.Transaction(
                                          OCPPv2_1.Transaction_Id.Parse(id),
-                                         ChargingState:  started ? OCPPv2_1.ChargingStates.Charging : OCPPv2_1.ChargingStates.Idle,
-                                         StoppedReason:  started
+                                         ChargingState:  started || updated ? OCPPv2_1.ChargingStates.Charging : OCPPv2_1.ChargingStates.Idle,
+                                         StoppedReason:  started || updated
                                                              ? null
                                                              : stop switch {
                                                                    TransactionStop.Local           => OCPPv2_1.StopTransactionReason.Local,
@@ -698,7 +709,7 @@ namespace cloud.charging.open.ChargingStation
                                                  NetworkingNode_Id             Destination)
         {
 
-            if (Message.Kind is not (StartTransactionKind or StopTransactionKind))
+            if (Message.Kind is not (StartTransactionKind or StopTransactionKind or MeterValuesKind))
             {
                 Log.Warning($"A queued '{Message.Kind}' of OCPP 1.6 is nothing this station sends: let go.", "ocpp", "transactions");
                 return true;
@@ -753,8 +764,23 @@ namespace cloud.charging.open.ChargingStation
 
             if (Transactions.Of(id)?.PeerOf(peer).TransactionId16 is not UInt64 transactionId16)
             {
-                Log.Warning($"The StopTransaction of transaction {id} is let go: {peer} never gave it an id.", "ocpp", "transactions");
+                Log.Warning($"The {Message.Kind} of transaction {id} is let go: {peer} never gave it an id.", "ocpp", "transactions");
                 return true;
+            }
+
+            if (Message.Kind == MeterValuesKind)
+            {
+
+                var sampled = await OCPPv1_6.CP.IChargePointNodeExtensions.SendMeterValues(
+                                        Node,
+                                        OCPPv1_6.Connector_Id.Parse(payload["evse"]!.Value<Byte>()),
+                                        SampledValues16(payload, timestamp),
+                                        OCPPv1_6.Transaction_Id.Parse(transactionId16.ToString(CultureInfo.InvariantCulture)),
+                                        Destination: SourceRouting.To(Destination)
+                                    );
+
+                return sampled.Result.ResultCode == ResultCode.OK;
+
             }
 
             var stop  = Enum.TryParse<TransactionStop>(payload["stopReason"]?.Value<String>(), out var why) ? why : TransactionStop.Local;

@@ -110,6 +110,10 @@ namespace cloud.charging.open.ChargingStation
                    "SSHClientController"  => StationAccess.Connections,
                    "TLSClientController"  => StationAccess.Connections,
                    "SSHPeerController"    => StationAccess.Connections,
+                   // What is told of the meters during a transaction, as the
+                   // page of the meters says it; in OCPP 1.6 the keys
+                   // MeterValueSampleInterval and MeterValuesSampledData.
+                   "SampledDataCtrlr"     => StationAccess.Meters,
                    _                      => protocols.WWCP.SignaturePolicy.DefaultResourceOfComponent(Component)
                };
 

@@ -341,9 +341,22 @@ Everything this station can be told in writing lives in one file,
   "webPayments": { "enabled": true, "urlTemplate": "https://pay.example.org/{evseId}/{TOTP}",
                    "sharedSecret": "..." },
   "nameplate": { "vendor": "GraphDefined", "model": "ChargingStationCLI", "serialNumber": "CS-0001" },
-  "commissioning": { "enabled": true }
+  "commissioning": { "enabled": true },
+  "meterValues": { "interval": 60, "measurands": [ "Energy.Active.Import.Register", "Power.Active.Import" ] }
 }
 ```
+
+`meterValues` says what the back end of a transaction is told of the meter
+while the transaction runs: every `interval` seconds - 0, the default, for
+never - the `measurands` listed, of what the meter of its EVSE was last read
+to measure (`Energy.Active.Import.Register` by default, totals only). Over
+OCPP 1.6 that is a MeterValues with the transaction's id, over OCPP 2.1 a
+TransactionEvent `Updated` with `MeterValuePeriodic`. It is one setting
+however it is said: `MeterValueSampleInterval` and `MeterValuesSampledData`
+of OCPP 1.6, `SampledDataCtrlr`'s `TxUpdatedInterval` and
+`TxUpdatedMeasurands` of OCPP 2.1, the Meters page, `metervalues` at the
+console and `/api/v1/configuration/meterValues` - each written back into
+this file, and each changed by who may edit `meters`.
 
 One file rather than one per subject, because these are read together, changed
 together and backed up together - and because "what is this station configured
@@ -515,7 +528,7 @@ how it is set up), `firmware` and `signatures` - and the station's sixteen, in
 | `session`      | read, the reservations; run, an outlet held, a session paid at the screen started, one stopped |
 | `connections`  | where the station connects to, with what credentials and keys, and where each connection stands; run, a test |
 | `v2g`          | the wire below the charging cable |
-| `meters`       | how each meter is read and what it measures; edited, where it is read and whom it is believed to be; run, a request that writes to it |
+| `meters`       | how each meter is read and what it measures; edited, where it is read and whom it is believed to be, and what is told of it while a transaction runs; run, a request that writes to it |
 | `providers`    | read, the e-mobility providers and their logos; edited, a logo put up, replaced or removed over SFTP |
 | `nameplate`    | read, what the station tells a CSMS it is and whether it is accepted; edited, by the system administrator alone - it says what the equipment is |
 | `commissioning` | read, whether a tool may speak OCPP to the station over SSH and who does; edited, switched on or off; run, the subsystem `ocpp@open.charging.cloud` for the account |

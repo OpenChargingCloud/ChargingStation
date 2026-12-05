@@ -597,6 +597,8 @@ namespace cloud.charging.open.ChargingStation
         protected virtual async Task EndTheMeters()
         {
 
+            StopAllSampling();
+
             await StopSigning();
 
             Certificates.OnChanged -= TryTheMetersAgain;

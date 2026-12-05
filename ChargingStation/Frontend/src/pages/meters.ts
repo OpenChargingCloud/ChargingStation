@@ -1,4 +1,4 @@
-import { api, type MeterIdentity, type MeterLink, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type ModbusAnswer, type ModbusAsk, type SignedSession } from '../api/client';
+import { api, type MeterIdentity, type MeterLink, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type SignedSession } from '../api/client';
 import { auth } from '../auth';
 import { toURL } from '@node/basePath';
 import { must } from '@node/html';
@@ -29,6 +29,10 @@ import { html, nothing, render, repeat, type TemplateResult } from '@node/view';
  * ends, with who charges, the tariff and the EVSE id set here; the sessions it
  * signed are listed with what ChargyCore said of each document, and each
  * document can be taken away as an .ocmf file.
+ *
+ * Above the tabs, for all EVSEs at once: what the owner of a transaction is
+ * told of the meter while the transaction runs - how often, and which
+ * measurands -, as a CSMS sets it over OCPP too.
  *
  * The Modbus client asks one request on a connection of its own, as the
  * identity for what the request does - the one to read with for 3 and 4, the
@@ -73,6 +77,9 @@ export const metersPage: Page = {
         /** Where the latest session of each meter stood, as the events said it - to read them again when that changes. */
         let signedSaid    = '';
 
+        /** What the owner of a transaction is told while it runs; null where it could not be read. */
+        let sampled:      MeterValuesConfiguration | null = null;
+
 
         function tabsOf(Configuration: MetersConfiguration): Tab[] {
             return Configuration.meters.map(meter => ({ id: tabIdOf(meter), label: `EVSE ${meter.label}`, icon: 'fa-gauge' }));
@@ -103,6 +110,8 @@ export const metersPage: Page = {
                     <div class="notice">${mayButNot('look at how the meters are read', 'change it')}</div>
                 `}
 
+                ${sampled === null ? nothing : html`<div class="cards">${meterValuesCard(sampled)}</div>`}
+
                 ${tabs.length === 0
                       ? html`<div class="cards"><section class="card">
                                 <h2><i class="fa-solid fa-gauge"></i> No EVSEs</h2>
@@ -127,6 +136,59 @@ export const metersPage: Page = {
                         `}
 
             `);
+
+        }
+
+
+        /** What the owner of a transaction is told of the meter while it runs - for every EVSE alike. */
+        function meterValuesCard(values: MeterValuesConfiguration): TemplateResult {
+
+            return html`
+                <section class="card">
+
+                    <h2><i class="fa-solid fa-wave-square"></i> While a transaction runs</h2>
+
+                    <form id="meter-values-form" class="form-stack" @submit=${(event: SubmitEvent) => saveMeterValues(event)}>
+
+                        <label>Every
+                            <input type="number" name="interval" min="0" max="${values.maxInterval}" step="1"
+                                   value="${values.interval}" ?disabled=${!mayChange} />
+                            <span class="hint">
+                                Seconds between two meter values sent to whom a transaction is told of - its back end -
+                                while it runs; 0 for none between its start and its end. A CSMS sets the same as
+                                <code>MeterValueSampleInterval</code> (OCPP 1.6) or <code>SampledDataCtrlr.TxUpdatedInterval</code> (OCPP 2.1).
+                            </span>
+                        </label>
+
+                        <fieldset class="meter-measurands">
+                            <legend>What is sent</legend>
+                            ${values.supported.map(measurand => html`
+                                <label class="checkbox">
+                                    <input type="checkbox" name="measurand" value="${measurand}"
+                                           ?checked=${values.measurands.includes(measurand)} ?disabled=${!mayChange} />
+                                    <code>${measurand}</code>
+                                </label>
+                            `)}
+                            <span class="hint">
+                                Of the meter of the EVSE, as last read - a value is sent only where the meter was read since the
+                                one before. <code>MeterValuesSampledData</code> (OCPP 1.6), <code>SampledDataCtrlr.TxUpdatedMeasurands</code> (OCPP 2.1).
+                            </span>
+                        </fieldset>
+
+                        ${mayChange
+                              ? html`
+                                  <div class="form-actions">
+                                      <button type="submit" class="btn primary">Save</button>
+                                      <span class="form-notice" role="status"></span>
+                                      <span class="form-error"  role="alert"></span>
+                                  </div>
+                                `
+                              : nothing}
+
+                    </form>
+
+                </section>
+            `;
 
         }
 
@@ -476,6 +538,53 @@ export const metersPage: Page = {
         }
 
 
+        async function saveMeterValues(event: SubmitEvent): Promise<void> {
+
+            event.preventDefault();
+
+            const form  = event.currentTarget as HTMLFormElement;
+            const note  = must<HTMLElement>(form, '.form-notice');
+            const error = must<HTMLElement>(form, '.form-error');
+
+            note.textContent  = '';
+            error.textContent = '';
+
+            // NaN where nothing or no number was typed.
+            const interval = numberField(form, 'interval');
+
+            if (!Number.isInteger(interval) || interval < 0) {
+                error.textContent = 'Say every how many seconds - a whole number, 0 for never.';
+                return;
+            }
+
+            // Read before whileSaving switches the form off.
+            const measurands = [...form.querySelectorAll<HTMLInputElement>('input[name="measurand"]')]
+                                   .filter(box => box.checked)
+                                   .map   (box => box.value);
+
+            try
+            {
+
+                sampled = await whileSaving(form, note, () => api.meterValues.save({ interval, measurands }));
+
+                if (cancelled)
+                    return;
+
+                draw();
+                form.reset();
+
+                note.textContent = 'Saved.';
+
+            }
+            catch (problem)
+            {
+                if (!cancelled)
+                    error.textContent = errorMessage(problem);
+            }
+
+        }
+
+
         async function ask(event: SubmitEvent, meter: MeterLink): Promise<void> {
 
             event.preventDefault();
@@ -543,12 +652,13 @@ export const metersPage: Page = {
             try
             {
 
-                const [ loaded, kept, live, sessions ] = await Promise.all([
-                                                             api.meters.get(),
-                                                             storeOffers('meter'),
-                                                             api.meters.states().catch(() => null),
-                                                             api.meters.sessions().catch(() => null)
-                                                         ]);
+                const [ loaded, kept, live, sessions, values ] = await Promise.all([
+                                                                     api.meters.get(),
+                                                                     storeOffers('meter'),
+                                                                     api.meters.states().catch(() => null),
+                                                                     api.meters.sessions().catch(() => null),
+                                                                     api.meterValues.get().catch(() => null)
+                                                                 ]);
 
                 if (cancelled)
                     return;
@@ -556,6 +666,7 @@ export const metersPage: Page = {
                 current = loaded;
                 offers  = kept;
                 signed  = sessions?.sessions ?? null;
+                sampled = values;
 
                 if (live !== null)
                     took(live);
@@ -576,7 +687,7 @@ export const metersPage: Page = {
         async function reload(): Promise<void> {
             await load();
             if (!cancelled)
-                content.querySelectorAll<HTMLFormElement>('form.meter-form').forEach(form => form.reset());
+                content.querySelectorAll<HTMLFormElement>('form.meter-form, #meter-values-form').forEach(form => form.reset());
         }
 
         function took(States: MeterStates): void {

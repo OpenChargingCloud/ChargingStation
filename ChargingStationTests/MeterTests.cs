@@ -151,7 +151,7 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// other EVSE's meter is left alone; and a request asked of it by hand.
     /// </summary>
     [TestFixture]
-    public class MeterTests : AChargingStationTests
+    public partial class MeterTests : AChargingStationTests
     {
 
         #region Data
