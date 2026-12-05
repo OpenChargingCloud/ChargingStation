@@ -1102,6 +1102,57 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region ATestOverTLSWithACertificate_SaysItsStagesInTheOrderTheyAreGoneThrough()
+
+        /// <summary>
+        /// Over TLS the handshake and the upgrade are one call, and what it
+        /// says of the server and of the station's certificate is said before
+        /// what it says of the handshake: the stages of a test come in the
+        /// order a connection goes through them (CSMS Migration, section 5.1),
+        /// and each of them is said as passed.
+        /// </summary>
+        [Test]
+        public async Task ATestOverTLSWithACertificate_SaysItsStagesInTheOrderTheyAreGoneThrough()
+        {
+
+            var (_, keyId, _) = await Connected();
+
+            var result  = await station!.TestConnection(I18NString.Create("A test"), URL, "CSMS", "OCPP2.1", CertificateId: keyId);
+            var stages  = result["steps"]!.Select(step => step.Value<String>("stage")).ToArray();
+            var said    = String.Join("\n", result["steps"]!.Select(step => $"{step.Value<String>("stage")} {step.Value<String>("level")}: {step.Value<String>("text")}"));
+
+            String[] order = [ ChargingStation.TestStages.Configuration,
+                               ChargingStation.TestStages.NameResolution,
+                               ChargingStation.TestStages.Connection,
+                               ChargingStation.TestStages.ServerAuthentication,
+                               ChargingStation.TestStages.ClientAuthentication,
+                               ChargingStation.TestStages.Handshake,
+                               ChargingStation.TestStages.Probe,
+                               ChargingStation.TestStages.Close ];
+
+            Assert.Multiple(() => {
+
+                Assert.That(result.Value<Boolean>("ok"),  Is.True,  said);
+                Assert.That(stages,                       Has.None.Null,  said);
+
+                Assert.That(stages.Select(stage => Array.IndexOf(order, stage)),
+                            Is.Ordered,
+                            $"The stages are not in the order they are gone through:\n{said}");
+
+                Assert.That(stages.Distinct(),  Is.EquivalentTo(order),  "Over TLS with a certificate, every stage is gone through.");
+
+                Assert.That(result["steps"]!.Where (step => step.Value<String>("level") == "notice").
+                                             Select(step => step.Value<String>("stage")).
+                                             Distinct(),
+                            Is.EquivalentTo(order),
+                            said);
+
+            });
+
+        }
+
+        #endregion
+
         #region InstallCertificate_KeepsTheRootOfItsCSMSWhereAHandshakeAsks()
 
         /// <summary>

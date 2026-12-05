@@ -1782,6 +1782,21 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(passed, Does.Contain(ChargingStation.TestStages.ServerAuthentication).
                                     And.Contain(ChargingStation.TestStages.ClientAuthentication), steps);
 
+                // In the order they are gone through: the host key and the
+                // sign-in before the subsystem, though one call makes them all.
+                String[] order = [ ChargingStation.TestStages.Configuration,
+                                   ChargingStation.TestStages.NameResolution,
+                                   ChargingStation.TestStages.Connection,
+                                   ChargingStation.TestStages.ServerAuthentication,
+                                   ChargingStation.TestStages.ClientAuthentication,
+                                   ChargingStation.TestStages.Handshake,
+                                   ChargingStation.TestStages.Probe,
+                                   ChargingStation.TestStages.Close ];
+
+                Assert.That(result["steps"]!.Select(step => Array.IndexOf(order, step.Value<String>("stage"))),
+                            Is.Ordered,
+                            String.Join("\n", result["steps"]!.Select(step => $"{step.Value<String>("stage")}: {step.Value<String>("text")}")));
+
             });
 
         }
