@@ -213,6 +213,13 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             }
 
+            /// <summary>
+            /// End the connection the station last said something on, as a
+            /// CSMS going away for a moment would.
+            /// </summary>
+            public Task Drop()
+                => latest!.Close(WebSocketFrame.ClosingStatusCode.GoingAway, "Going away for a moment.");
+
             public ValueTask DisposeAsync()
                 => Server.DisposeAsync();
 
@@ -558,6 +565,34 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         }
 
+        /// <summary>
+        /// The connection is switched to the new certificate, and stays up with
+        /// the one it showed: only an explicit command closes a connection that
+        /// is up. Once it dropped, it is connected again with the new one.
+        /// </summary>
+        private async Task ShownOnceItDropped(String Connection, X509Certificate2 Next)
+        {
+
+            var shownBefore  = csms!.Shown.Length;
+            var upSince      = station!.ConnectionStates[Connection].Since;
+
+            await Until(() => Entry.CertificateId == IdOf(Next), "Being switched to the new certificate", () => WhatHappened);
+
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.Multiple(() => {
+                Assert.That(IsConnected(Connection),                        Is.True,                   "the new certificate cost the connection that was up");
+                Assert.That(station.ConnectionStates[Connection].Since,     Is.EqualTo(upSince),       "the connection that was up was made anew for the new certificate");
+                Assert.That(csms.Shown,                                     Has.Length.EqualTo(shownBefore), "the CSMS was shown a certificate while the connection was up");
+            });
+
+            await csms.Drop();
+
+            await Until(() => IsConnected(Connection) && csms.Shown.Length > shownBefore && csms.Shown.Last() == Next.SerialNumber,
+                        "Being connected again with the new certificate once the connection dropped", () => WhatHappened);
+
+        }
+
         private static JObject Trigger(String Message)
             => new (new JProperty("requestedMessage", Message));
 
@@ -653,8 +688,9 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// Use case A02, as its CSMS starts it: the station makes a key of its
         /// own and shows its signing request in SignCertificate, goes on as
-        /// before until the certificate comes, and is connected again with it once
-        /// CertificateSigned brought it. The key it replaces is kept.
+        /// before until the certificate comes, and shows it from the next
+        /// connect on once CertificateSigned brought it: the connection that is
+        /// up stays up. The key it replaces is kept.
         /// </summary>
         [Test]
         public async Task ATriggerMakesAKey_AndCertificateSignedConnectsWithItsCertificate()
@@ -688,8 +724,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(signed["status"]?.Value<String>(), Is.EqualTo("Accepted"), signed.ToString(Formatting.None));
 
-            await Until(() => Entry.CertificateId == IdOf(next) && IsConnected(connection) && csms.Shown.Last() == next.SerialNumber,
-                        "Being connected again with the new certificate", () => WhatHappened);
+            await ShownOnceItDropped(connection, next);
 
             Assert.Multiple(() => {
                 Assert.That(station.KeysWaitingForTheirCertificate,                              Is.Empty);
@@ -729,7 +764,15 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Until(() => Entry.CertificateId == IdOf(next), "Being switched to the new certificate", () => WhatHappened);
 
+            // Up with the certificate it showed, it is not tried with the new
+            // one - and not sent back for not getting through with it.
+            await Task.Delay(TimeSpan.FromSeconds(4));
+
+            Assert.That(Entry.CertificateId, Is.EqualTo(IdOf(next)), "it went back before it was tried with the new certificate");
+
             var shownBefore = csms.Shown.Length;
+
+            await csms.Drop();
 
             await Until(() => Entry.CertificateId == keyId && IsConnected(connection) && csms.Shown.Length > shownBefore,
                         "Going back to the certificate that worked", () => WhatHappened);
@@ -819,7 +862,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// A key somebody made - with the subject and the template they chose
         /// - goes to the CSMS as it is: its request in SignCertificate, and
         /// the connection switched to it once CertificateSigned brings its
-        /// certificate.
+        /// certificate, which it shows from its next connect on.
         /// </summary>
         [Test]
         public async Task AKeyMadeByHand_IsSentToTheCSMS_AndShownOnceItsCertificateComes()
@@ -847,8 +890,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(signed["status"]?.Value<String>(), Is.EqualTo("Accepted"));
 
-            await Until(() => Entry.CertificateId == IdOf(next) && IsConnected(connection) && csms.Shown.Last() == next.SerialNumber,
-                        "Being connected again with the certificate of the key made by hand", () => WhatHappened);
+            await ShownOnceItDropped(connection, next);
 
             Assert.Multiple(() => {
                 Assert.That(station.KeysWaitingForTheirCertificate,  Is.Empty);
@@ -1050,8 +1092,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(signed["status"]?.Value<String>(), Is.EqualTo("Accepted"), "a CertificateSigned that names no type is one for the station's own certificate");
 
-            await Until(() => Entry.CertificateId != keyId && IsConnected(connection) && csms.Shown.Last() == next.SerialNumber,
-                        "Being connected again with the next certificate", () => WhatHappened);
+            await ShownOnceItDropped(connection, next);
 
             await Task.Delay(TimeSpan.FromSeconds(1));
 

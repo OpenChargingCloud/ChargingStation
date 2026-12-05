@@ -55,10 +55,11 @@ namespace cloud.charging.open.ChargingStation
     /// <para>
     /// CertificateSigned is answered first and acted on a moment later, so
     /// that the answer still goes out over the connection it came in on. Then
-    /// every connection that showed the old certificate is connected again with
-    /// the new one. Where that does not get through within
-    /// <see cref="ANewCertificateGetsThroughWithin"/>, the connection goes
-    /// back to the certificate it had: a certificate its CSMS does not let in
+    /// every connection that showed the old certificate shows the new one from
+    /// its next connect on: one that is up stays up, as only an explicit
+    /// command closes a connection that is up. Where the new one does not get
+    /// through within <see cref="ANewCertificateGetsThroughWithin"/> of being
+    /// tried, the connection goes back to the certificate it had: a certificate its CSMS does not let in
     /// must not be the end of a station that had one that worked. The identity
     /// before is kept either way, and is taken out on the Client identities page.
     /// </para>
@@ -128,14 +129,14 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// How long after CertificateSigned was answered the connections are
-        /// connected again with the new certificate: long enough for the answer
-        /// to be on its way.
+        /// switched to the new certificate: long enough for the answer to be on
+        /// its way.
         /// </summary>
         internal TimeSpan SwitchesToANewCertificateAfter       { get; set; } = TimeSpan.FromSeconds(2);
 
         /// <summary>
-        /// How long a connection has to get through with a new certificate
-        /// before it goes back to the one it had.
+        /// How long a connection that is tried with a new certificate has to
+        /// get through before it goes back to the one it had.
         /// </summary>
         internal TimeSpan ANewCertificateGetsThroughWithin     { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -588,7 +589,8 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// The CSMS brings a certificate: taken where it is one for a key of
         /// this station, and - where that key waited for it - the connections
-        /// are switched to it a moment after the answer went out.
+        /// are switched to it a moment after the answer went out, and show it
+        /// from their next connect on.
         /// </summary>
         private Task<OCPPv2_1.CS.CertificateSignedResponse?> CertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
                                                                                CancellationToken                       CancellationToken)
@@ -650,7 +652,7 @@ namespace cloud.charging.open.ChargingStation
 
                 Log.Notice($"CertificateSigned brought the certificate of the new key {keyId}: the identity '{identity.Id}'" +
                            (warnings.Count > 0 ? $" ({String.Join(" ", warnings)})" : "") +
-                           $". {(pending.Connections.Count == 1 ? "Its connection is" : $"Its {pending.Connections.Count} connections are")} connected again with it in {SwitchesToANewCertificateAfter.TotalSeconds:0.#} second(s).",
+                           $". {(pending.Connections.Count == 1 ? "Its connection shows" : $"Its {pending.Connections.Count} connections show")} it from the next connect on; one that is up stays up.",
                            "ocpp", "certificates", "security");
 
                 var shows = identity.Id;
@@ -676,9 +678,25 @@ namespace cloud.charging.open.ChargingStation
         #region (private) SwitchTo(Pending, Shows)
 
         /// <summary>
-        /// Reconnect the connections with the new certificate - and go back to
-        /// the one they had where that does not get through.
+        /// Have the connections show the new certificate from their next connect
+        /// on - and go back to the one they had where it does not get through.
         /// </summary>
+        /// <remarks>
+        /// <para>
+        /// A connection that is up stays up with the certificate it showed:
+        /// only an explicit command closes a connection that is up ("CSMS
+        /// Migration with EVQI Transport Extensions", section 3.5). It shows
+        /// the new one when it is made next - when it dropped, or was hung up
+        /// - and one that is not up is connected again with it at once.
+        /// </para>
+        /// <para>
+        /// The while <see cref="ANewCertificateGetsThroughWithin"/> counts from
+        /// when a connection is tried with the new certificate: one that is up
+        /// as it was made before, or waits in reserve, is not. Each one that
+        /// does not get through within it goes back on its own; the others go
+        /// on waiting for their next connect.
+        /// </para>
+        /// </remarks>
         /// <param name="Pending">The key that waited, and what it replaces.</param>
         /// <param name="Shows">The identity it became, which the connections show from now on.</param>
         private async Task SwitchTo(PendingStationCertificate  Pending,
@@ -713,59 +731,120 @@ namespace cloud.charging.open.ChargingStation
 
                 StationCertificateSecurityEvent("ReconfigurationOfSecurityParameters",
                                                 $"ChargingStationCertificate '{Shows}' is shown" +
-                                                (Pending.Replaces is not null ? $" instead of {Pending.Replaces}" : ""));
+                                                (Pending.Replaces is not null ? $" instead of {Pending.Replaces}" : "") +
+                                                 " from the next connect on");
 
+                // Made since the switch: the new certificate was shown, and let in.
                 Boolean GotThrough(String Id)
                     => ConnectionStates.TryGetValue(Id, out var state)   &&
                        state.Status == ConnectionStatus.Connected       &&
                        state.Since  >= switchedAt;
 
-                var until = DateTimeOffset.UtcNow + ANewCertificateGetsThroughWithin;
+                // Tried with the new certificate, and not through yet.
+                Boolean Tried(String Id)
+                    => ConnectionStates.TryGetValue(Id, out var state) &&
+                       state.Status is ConnectionStatus.Lost    or
+                                       ConnectionStatus.Trying  or
+                                       ConnectionStatus.Refused or
+                                       ConnectionStatus.Failed;
 
-                while (DateTimeOffset.UtcNow < until && !switched.All(GotThrough))
-                    await Task.Delay(100);
+                var waiting     = new List<String>(switched);
+                var triedSince  = new Dictionary<String, DateTimeOffset>(StringComparer.Ordinal);
+                var through     = 0;
 
-                var stuck = switched.Where(id => !GotThrough(id) &&
-                                                 Connections.CopyOf(id) is ConnectionEntry now &&
-                                                 now.CertificateId == Shows).
-                                     ToArray();
-
-                if (stuck.Length == 0)
+                while (started && waiting.Count > 0)
                 {
 
+                    var now    = DateTimeOffset.UtcNow;
+                    var stuck  = new List<String>();
+
+                    foreach (var id in waiting.ToArray())
+                    {
+
+                        if (GotThrough(id))
+                        {
+                            waiting.Remove(id);
+                            through++;
+                        }
+
+                        // Somebody chose another one meanwhile, or took the
+                        // connection away: that hand knew better.
+                        else if (Connections.CopyOf(id) is not ConnectionEntry entry || entry.CertificateId != Shows)
+                            waiting.Remove(id);
+
+                        else if (!Tried(id))
+                            triedSince.Remove(id);
+
+                        else if (!triedSince.TryGetValue(id, out var since))
+                            triedSince[id] = now;
+
+                        else if (now - since >= ANewCertificateGetsThroughWithin)
+                        {
+                            waiting.Remove(id);
+                            stuck.Add(id);
+                        }
+
+                    }
+
+                    if (stuck.Count > 0)
+                        GoBack(Pending, Shows, stuck);
+
+                    if (waiting.Count == 0)
+                        break;
+
+                    // Up as it was made before, the next connect may be days away.
+                    await Task.Delay(waiting.Any(triedSince.ContainsKey) ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(1));
+
+                }
+
+                if (through == switched.Count)
                     Log.Notice($"The new certificate '{Shows}' got through" +
                                (Pending.Replaces is not null ? $". The identity {Pending.Replaces} it replaces is kept, and is taken out on the Client identities page." : "."),
                                "ocpp", "certificates", "security");
-
-                    return;
-
-                }
-
-                // Without one to go back to, the new one is all there is.
-                if (Pending.Replaces is null)
-                {
-                    Log.Warning($"The new certificate '{Shows}' did not get through within {ANewCertificateGetsThroughWithin.TotalSeconds:0.#} second(s). " +
-                                 "There is none to go back to, so it stays.", "ocpp", "certificates", "security");
-                    return;
-                }
-
-                foreach (var id in stuck)
-                    if (!Connections.TrySetCertificate(id, Pending.Replaces, out var error))
-                        Log.Warning($"Connection '{id}' could not be switched back to the identity {Pending.Replaces}: {error}", "ocpp", "certificates", "security");
-
-                Log.Warning($"The new certificate '{Shows}' did not get through within {ANewCertificateGetsThroughWithin.TotalSeconds:0.#} second(s): " +
-                            $"{(stuck.Length == 1 ? "the connection is" : $"{stuck.Length} connections are")} connected with the identity {Pending.Replaces} again. " +
-                             "The new one is kept, and is chosen on the Connections page once its CSMS lets it in.",
-                            "ocpp", "certificates", "security");
-
-                StationCertificateSecurityEvent("InvalidChargingStationCertificate",
-                                                $"ChargingStationCertificate '{Shows}' did not get through; back to {Pending.Replaces}");
 
             }
             catch (Exception e)
             {
                 Log.Warning($"Switching to the new certificate '{Shows}' failed: {e.Message}", "ocpp", "certificates", "security");
             }
+
+        }
+
+        #endregion
+
+        #region (private) GoBack(Pending, Shows, Stuck)
+
+        /// <summary>
+        /// The connections that did not get through with the new certificate
+        /// show the one they had again - where there is one.
+        /// </summary>
+        /// <param name="Pending">The key that waited, and what it replaces.</param>
+        /// <param name="Shows">The new certificate.</param>
+        /// <param name="Stuck">The connections it did not get through on.</param>
+        private void GoBack(PendingStationCertificate  Pending,
+                            String                     Shows,
+                            IReadOnlyList<String>      Stuck)
+        {
+
+            // Without one to go back to, the new one is all there is.
+            if (Pending.Replaces is null)
+            {
+                Log.Warning($"The new certificate '{Shows}' did not get through within {ANewCertificateGetsThroughWithin.TotalSeconds:0.#} second(s). " +
+                             "There is none to go back to, so it stays.", "ocpp", "certificates", "security");
+                return;
+            }
+
+            foreach (var id in Stuck)
+                if (!Connections.TrySetCertificate(id, Pending.Replaces, out var error))
+                    Log.Warning($"Connection '{id}' could not be switched back to the identity {Pending.Replaces}: {error}", "ocpp", "certificates", "security");
+
+            Log.Warning($"The new certificate '{Shows}' did not get through within {ANewCertificateGetsThroughWithin.TotalSeconds:0.#} second(s): " +
+                        $"{(Stuck.Count == 1 ? "the connection is" : $"{Stuck.Count} connections are")} connected with the identity {Pending.Replaces} again. " +
+                         "The new one is kept, and is chosen on the Connections page once its CSMS lets it in.",
+                        "ocpp", "certificates", "security");
+
+            StationCertificateSecurityEvent("InvalidChargingStationCertificate",
+                                            $"ChargingStationCertificate '{Shows}' did not get through; back to {Pending.Replaces}");
 
         }
 
