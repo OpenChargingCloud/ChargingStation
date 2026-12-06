@@ -110,7 +110,7 @@ namespace cloud.charging.open.ChargingStation.Meters
         public static async Task<ModbusTLSConnection> Open(String                               Host,
                                                            IPPort                               Port,
                                                            IDNSClient?                          DNSClient,
-                                                           X509Certificate2                     Identity,
+                                                           X509Certificate2?                    Identity,
                                                            IReadOnlyCollection<X509Certificate2> Intermediates,
                                                            RemoteCertificateValidationCallback  Judge,
                                                            TimeSpan                             Timeout,
@@ -151,7 +151,11 @@ namespace cloud.charging.open.ChargingStation.Meters
                     await tls.AuthenticateAsClientAsync(
                               new SslClientAuthenticationOptions {
                                   TargetHost                      = Host,
-                                  ClientCertificateContext        = SslStreamCertificateContext.Create(Identity, [.. Intermediates], offline: true),
+                                  // None for a QueryModbus that tests whether a meter
+                                  // refuses whoever shows no certificate.
+                                  ClientCertificateContext        = Identity is null
+                                                                        ? null
+                                                                        : SslStreamCertificateContext.Create(Identity, [.. Intermediates], offline: true),
                                   EnabledSslProtocols             = SslProtocols.Tls12 | SslProtocols.Tls13,
                                   CertificateRevocationCheckMode  = X509RevocationMode.NoCheck,
                                   AllowRenegotiation              = false,

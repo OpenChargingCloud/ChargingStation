@@ -970,6 +970,13 @@ namespace cloud.charging.open.ChargingStation
         /// does, and say what came back.
         /// </summary>
         /// <remarks>
+        /// With any of "unit", "identity", "credentials", "newConnection" or
+        /// "timeout" in the body, it is a QueryModbus (white paper "QueryModbus"):
+        /// answered as OCPP answers it, with "status" and, where nothing was
+        /// sent, "reasonCode" - 404 for UnknownEVSE and NoMeter, 409 for Busy and
+        /// NotConnected, 403 for WriteRoleRequired, 400 for the rest.
+        /// </remarks>
+        /// <remarks>
         /// A read at the permission that reads the meters, a write at the one
         /// that runs them: a register written is a meter changed. Which it is
         /// is known only from the body, so the body is read before the
@@ -983,6 +990,30 @@ namespace cloud.charging.open.ChargingStation
 
             if (!TryParseJSONObject(Request, out var json, out var errorResponse))
                 return errorResponse;
+
+            if (ChargingStation.ModbusQueryKeys.Any(key => json.ContainsKey(key)))
+            {
+
+                if (!ChargingStation.TryReadModbusQuery(json, $"web:{user.Id}", out var query, out var unreadable))
+                    return JSONResponse(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", unreadable)));
+
+                if (query.Function is Meters.ModbusRequest.WriteSingleRegister or Meters.ModbusRequest.WriteMultipleRegisters &&
+                    !TryAuthorize(Request, Permission.Run(StationAccess.Meters), true, out _, out refused))
+                    return refused;
+
+                var result = await Station.QueryModbusAsync(query, Request.CancellationToken);
+
+                return JSONResponse(Request,
+                                    result.RejectedWith switch {
+                                        null                                                                     => HTTPStatusCode.OK,
+                                        ModbusQueryRefusals.UnknownEVSE  or ModbusQueryRefusals.NoMeter          => HTTPStatusCode.NotFound,
+                                        ModbusQueryRefusals.Busy         or ModbusQueryRefusals.NotConnected     => HTTPStatusCode.Conflict,
+                                        ModbusQueryRefusals.WriteRoleRequired                                    => HTTPStatusCode.Forbidden,
+                                        _                                                                        => HTTPStatusCode.BadRequest
+                                    },
+                                    ChargingStation.ModbusQueryJSON(result));
+
+            }
 
             if (!Configuration.MeterConfiguration.TryReadEVSE(json, "modbus", out var evse, out var error) ||
                 !Meters.ModbusRequest.TryParse(json, out var modbus, out error))

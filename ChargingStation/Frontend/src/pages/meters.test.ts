@@ -14,7 +14,7 @@ import { asked, change, field, open, refused, submit, type, until, type Asked } 
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { MeterLink, MetersConfiguration, MeterUpdate, MeterValuesConfiguration, MeterValuesUpdate, ModbusAsk } from '../api/client.ts';
+import type { MeterLink, MetersConfiguration, MeterUpdate, MeterValuesConfiguration, MeterValuesUpdate, ModbusAsk, ModbusQueryAsk } from '../api/client.ts';
 
 const { metersPage, registerValues } = await import('./meters.ts');
 const { unsaved }                    = await import('@node/unsaved');
@@ -118,6 +118,24 @@ function station({ method, path, body }: Asked): unknown {
                        verification: 'ValidSignature', ocmf: 'OCMF|{}|{}', publicKey: '3059' },
                      { id: 'c3', evse: 2, startedAt: '2026-10-20T07:00:00.000Z', state: 'signed', verification: 'InvalidSignature', ocmf: 'OCMF|{}|{}' }
                  ] };
+
+    if (path === '/meters/modbus' && method === 'POST' && ('credentials' in (body as object) || 'newConnection' in (body as object))) {
+        const query = body as ModbusQueryAsk;
+        // ChargingStation.MeterQueries.cs: during a transaction, no write but as a role that may.
+        if (query.function === 6 && query.credentials === 'Ephemeral')
+            return refused(403, 'A transaction runs at A, and then a write goes to its meter only as someone this station knows may write.',
+                           { status: 'Rejected', reasonCode: 'WriteRoleRequired', evse: 1,
+                             error: 'A transaction runs at A, and then a write goes to its meter only as someone this station knows may write.' });
+        return { status: 'Accepted', evse: 1, unit: 1, function: 3, address: query.address, count: query.count, transport: 'mbaps', url: 'mbaps://10.0.0.5:802',
+                 connection: 'New', outcome: query.credentials === 'None' ? 'Refused' : 'Answered',
+                 registers: query.credentials === 'None' ? undefined : [ 0x5375, 0x6E53 ],
+                 requestPDU: '039C400002', responsePDU: query.credentials === 'None' ? undefined : '030453756E53',
+                 signedInAs: query.credentials === 'None' ? { credentials: 'None', method: 'None' }
+                                                          : { credentials: 'Named', method: 'Certificate', identity: query.identity, role: 'GridServiceSunSpec' },
+                 meter: { accepted: true, status: 'Accepted', tlsVersion: 'TLSv1.3', cipherSuite: 'TLS_AES_128_GCM_SHA256' },
+                 runtime: 14,
+                 error: query.credentials === 'None' ? 'The meter refused the handshake.' : undefined };
+    }
 
     if (path === '/meters/modbus' && method === 'POST') {
         const ask = body as ModbusAsk;
@@ -387,6 +405,62 @@ describe('the Meters page', () => {
         await until(() => (writer.querySelector(`${client(1)} .form-error`)?.textContent ?? '') !== '', 'the value that is none was not refused');
 
         assert.equal(sent<ModbusAsk>('/meters/modbus').length, 0, 'a value that is none was sent');
+
+    });
+
+    it('asks as another identity of the store, or with nothing, as a QueryModbus, and shows whom it showed the meter', async () => {
+
+        const root = await opened();
+
+        change(field<HTMLSelectElement>(root, client(1), 'signIn'), 'identity:bbbbbbbbbbbbbbbb');
+        await until(() => /as Meter writer \(GridServiceSunSpec\), whatever its role/.test(root.querySelector(`${client(1)} .modbus-as`)!.textContent!),
+                    'what it is asked as is not said');
+
+        field(root, client(1), 'address').value = '40000';
+        field(root, client(1), 'count').value   = '2';
+
+        submit(root, client(1));
+        await until(() => panel(root, 1).querySelector('table.modbus-registers') !== null, 'what came back was not drawn');
+
+        assert.deepEqual(sent<ModbusQueryAsk>('/meters/modbus'), [ { evse: 1, function: 3, address: 40000, count: 2, credentials: 'Configured', identity: 'bbbbbbbbbbbbbbbb' } ]);
+
+        const answer = panel(root, 1).querySelector('.modbus-answer')!.textContent!.replace(/\s+/g, ' ');
+
+        assert.match(answer, /Answered/);
+        assert.match(answer, /As named, Meter writer, a certificate \(GridServiceSunSpec\)/);
+        assert.match(answer, /TLSv1\.3/);
+        assert.match(answer, /40001 28243 0x6E53/);
+
+        change(field<HTMLSelectElement>(root, client(1), 'signIn'), 'none');
+        field(root, client(1), 'newConnection').checked = true;
+
+        submit(root, client(1));
+        await until(() => /Refused/.test(panel(root, 1).querySelector('.modbus-answer')!.textContent!), 'the refusal was not drawn');
+
+        assert.deepEqual(sent<ModbusQueryAsk>('/meters/modbus')[1], { evse: 1, function: 3, address: 40000, count: 2, credentials: 'None', newConnection: true });
+        assert.match(panel(root, 1).textContent!, /The meter refused the handshake/);
+
+    });
+
+    it('says why a QueryModbus sent nothing, with its reason code', async () => {
+
+        const root = await opened();
+
+        change(field<HTMLSelectElement>(root, client(1), 'function'), '6');
+        await until(() => root.querySelector(`${client(1)} [name="values"]`) !== null, 'the value to write is not asked for');
+
+        change(field<HTMLSelectElement>(root, client(1), 'signIn'), 'ephemeral');
+        type(field(root, client(1), 'values'), '1');
+
+        submit(root, client(1));
+        await until(() => panel(root, 1).querySelector('.modbus-answer') !== null, 'why nothing was sent was not drawn');
+
+        const answer = panel(root, 1).querySelector('.modbus-answer')!.textContent!;
+
+        assert.match(answer, /Nothing sent/);
+        assert.match(answer, /WriteRoleRequired/);
+        assert.match(answer, /only as someone this station knows may write/);
+        assert.equal(root.querySelector(`${client(1)} .form-error`)!.textContent, '', 'a rejection was said as an error of the page');
 
     });
 

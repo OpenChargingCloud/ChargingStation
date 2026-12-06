@@ -206,6 +206,100 @@ namespace cloud.charging.open.ChargingStation.Meters
 
         #endregion
 
+        #region (static) TryMake(Function, Address, Count, Values, out Request, out Error)
+
+        /// <summary>
+        /// A request from its parts, as QueryModbus sends them (white paper
+        /// "QueryModbus", section 1): a read with a count and no values, a write
+        /// with its values - one for function 6 - and nothing past register
+        /// 65535. The function is one of the four, checked before.
+        /// </summary>
+        public static Boolean TryMake(Int64                                    Function,
+                                      Int64                                    Address,
+                                      Int64?                                   Count,
+                                      IReadOnlyList<Int64>?                    Values,
+                                      [NotNullWhen(true)]  out ModbusRequest?  Request,
+                                      [NotNullWhen(false)] out String?         Error)
+        {
+
+            Request = null;
+            Error   = null;
+
+            if (Address is < 0 or > UInt16.MaxValue)
+            {
+                Error = $"The address {Address} is none: 0 to 65535.";
+                return false;
+            }
+
+            if (Function is ReadHoldingRegisters or ReadInputRegisters)
+            {
+
+                if (Values is { Count: > 0 })
+                {
+                    Error = "A read carries no values.";
+                    return false;
+                }
+
+                if (Count is not Int64 count || count is < 1 or > MaxRead)
+                {
+                    Error = $"A read asks for 1 to {MaxRead} registers.";
+                    return false;
+                }
+
+                if (Address + count - 1 > UInt16.MaxValue)
+                {
+                    Error = $"{count} registers from {Address} on run past the last one, 65535.";
+                    return false;
+                }
+
+                Request = new ModbusRequest((Byte) Function, (UInt16) Address, (UInt16) count, []);
+                return true;
+
+            }
+
+            if (Values is null || Values.Count == 0)
+            {
+                Error = "A write carries the values to write.";
+                return false;
+            }
+
+            if (Function == WriteSingleRegister && Values.Count != 1)
+            {
+                Error = "Function 6 writes one register: one value.";
+                return false;
+            }
+
+            if (Values.Count > MaxWrite)
+            {
+                Error = $"A write carries 1 to {MaxWrite} values.";
+                return false;
+            }
+
+            if (Count is Int64 asked && asked != Values.Count)
+            {
+                Error = $"The count {asked} is not the number of values, {Values.Count}.";
+                return false;
+            }
+
+            if (Values.Any(value => value is < 0 or > UInt16.MaxValue))
+            {
+                Error = "Every value is a register value, a whole number from 0 to 65535.";
+                return false;
+            }
+
+            if (Address + Values.Count - 1 > UInt16.MaxValue)
+            {
+                Error = $"{Values.Count} registers from {Address} on run past the last one, 65535.";
+                return false;
+            }
+
+            Request = new ModbusRequest((Byte) Function, (UInt16) Address, (UInt16) Values.Count, [.. Values.Select(value => (UInt16) value)]);
+            return true;
+
+        }
+
+        #endregion
+
         #region ToPDU()
 
         /// <summary>

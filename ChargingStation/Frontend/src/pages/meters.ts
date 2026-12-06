@@ -1,4 +1,4 @@
-import { api, type MeterIdentity, type MeterLink, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type SignedSession } from '../api/client';
+import { api, type MeterIdentity, type MeterLink, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type ModbusQueryAnswer, type ModbusQueryAsk, type SignedSession, ApiError } from '../api/client';
 import { auth } from '../auth';
 import { toURL } from '@node/basePath';
 import { must } from '@node/html';
@@ -69,7 +69,13 @@ export const metersPage: Page = {
         const functions = new Map<number, number>();
 
         /** What each EVSE's Modbus client was answered last, or why it was not asked. */
-        const answers   = new Map<number, ModbusAnswer | string>();
+        const answers   = new Map<number, ModbusAnswer | ModbusQueryAnswer | string>();
+
+        /**
+         * How each EVSE's Modbus client signs in: "configured", "identity:<id>",
+         * "ephemeral" or "none" - which decides what it says it is asked as.
+         */
+        const signIns   = new Map<number, string>();
 
         /** The signed sessions, the newest first; null where they could not be read. */
         let signed:       SignedSession[] | null = null;
@@ -418,6 +424,10 @@ export const metersPage: Page = {
             const answer    = answers.get(meter.evse) ?? null;
             const asWhom    = writes ? meter.identities.write : meter.identities.read;
             const identity  = station.identities.find(candidate => candidate.id === asWhom) ?? null;
+            const signIn    = signIns.get(meter.evse) ?? 'configured';
+            const named     = signIn.startsWith('identity:')
+                                  ? station.identities.find(candidate => candidate.id === signIn.slice(9)) ?? null
+                                  : null;
 
             return html`
                 <section class="card">
@@ -456,8 +466,32 @@ export const metersPage: Page = {
                                             </label>
                                           `}
 
+                                  <label>Signed in
+                                      <select name="signIn" @change=${(event: Event) => { signIns.set(meter.evse, (event.target as HTMLSelectElement).value); draw(); }}>
+                                          <option value="configured" ?selected=${signIn === 'configured'}>As this station signs in to the meter</option>
+                                          ${station.identities.map(candidate => html`
+                                              <option value="identity:${candidate.id}" ?selected=${signIn === 'identity:' + candidate.id}>As ${identityText(candidate)}</option>
+                                          `)}
+                                          <option value="ephemeral" ?selected=${signIn === 'ephemeral'}>With a certificate or key nobody knows</option>
+                                          <option value="none"      ?selected=${signIn === 'none'}>With nothing</option>
+                                      </select>
+                                      <span class="hint">Another identity, or one the meter cannot know, shows whether it refuses what it has to refuse.</span>
+                                  </label>
+
+                                  <label class="checkbox">
+                                      <input type="checkbox" name="newConnection" />
+                                      On a connection of its own
+                                      <span class="hint">Over a WebSocket or SSH: not over the connection that is up. Over Modbus/TLS every request has one.</span>
+                                  </label>
+
                                   <p class="muted small modbus-as">
-                                      ${writes
+                                      ${signIn !== 'configured'
+                                            ? signIn === 'ephemeral'
+                                                  ? html`${writes ? 'Written' : 'Read'} with a certificate or key made for this request and thrown away.`
+                                                  : signIn === 'none'
+                                                        ? html`${writes ? 'Written' : 'Read'} with no certificate and no login.`
+                                                        : html`${writes ? 'Written' : 'Read'} as ${named ? identityText(named) : signIn.slice(9)}, whatever its role.`
+                                            : writes
                                             ? meter.identities.write === null
                                                   ? html`Nothing is written: no identity is set to write to this meter above.`
                                                   : html`Written as ${identity ? identityText(identity) : meter.identities.write}, on a connection of its own.`
@@ -474,7 +508,7 @@ export const metersPage: Page = {
 
                               </form>
 
-                              ${answer === null ? nothing : answerView(answer)}
+                              ${answer === null ? nothing : answerView(answer, station.identities)}
                             `}
 
                 </section>
@@ -618,6 +652,59 @@ export const metersPage: Page = {
             else
                 request.count = numberField(form, 'count');
 
+            const signIn        = field(form, 'signIn') || 'configured';
+            const newConnection = form.querySelector<HTMLInputElement>('[name="newConnection"]')?.checked === true;
+
+            // As the station signs in, on the connection that is up: the page's
+            // own request. Anything else is a QueryModbus, answered as OCPP
+            // answers it.
+            if (signIn !== 'configured' || newConnection) {
+
+                const query: ModbusQueryAsk = { ...request, credentials: 'Configured' };
+
+                if      (signIn === 'ephemeral')            query.credentials = 'Ephemeral';
+                else if (signIn === 'none')                 query.credentials = 'None';
+                else if (signIn.startsWith('identity:'))    query.identity    = signIn.slice(9);
+
+                if (newConnection)
+                    query.newConnection = true;
+
+                try
+                {
+
+                    const answer = await whileSaving(form, null, () => api.meters.query(query));
+
+                    if (cancelled)
+                        return;
+
+                    answers.set(meter.evse, answer);
+                    asked(form);
+                    draw();
+
+                }
+                catch (problem)
+                {
+
+                    if (cancelled)
+                        return;
+
+                    // Nothing sent, and why: an answer of its own, not an error
+                    // of the page.
+                    if (problem instanceof ApiError && (problem.body as ModbusQueryAnswer | null)?.status === 'Rejected') {
+                        answers.set(meter.evse, problem.body as ModbusQueryAnswer);
+                        asked(form);
+                        draw();
+                        return;
+                    }
+
+                    error.textContent = errorMessage(problem);
+
+                }
+
+                return;
+
+            }
+
             try
             {
 
@@ -759,10 +846,13 @@ function asked(Form: HTMLFormElement): void {
 
 
 /** What came back from one request, down to the bytes. */
-function answerView(Answer: ModbusAnswer | string): TemplateResult {
+function answerView(Answer: ModbusAnswer | ModbusQueryAnswer | string, Identities: MeterIdentity[] = []): TemplateResult {
 
     if (typeof Answer === 'string')
         return html`<p class="form-error modbus-error">${Answer}</p>`;
+
+    if ('status' in Answer)
+        return queryAnswerView(Answer, Identities);
 
     const tone = Answer.outcome === 'answered' ? 'ok' : Answer.outcome === 'exception' ? 'warn' : 'bad';
 
@@ -794,6 +884,105 @@ function answerView(Answer: ModbusAnswer | string): TemplateResult {
                                           <td><code>0x${register.value.toString(16).toUpperCase().padStart(4, '0')}</code></td>
                                           <td>${register.value >= 0x8000 ? register.value - 0x10000 : register.value}</td>
                                           <td><code>${textOf(register.value)}</code></td>
+                                      </tr>
+                                  `)}
+                              </tbody>
+                          </table>
+                      </div>
+                    `
+                  : nothing}
+
+        </div>
+    `;
+
+}
+
+
+/**
+ * Whom the station showed the meter, in words: how it signed in, as which
+ * identity of the store by its label where the store still has it, with
+ * which role or login.
+ */
+function signedInText(Client: NonNullable<ModbusQueryAnswer['signedInAs']>, Identities: MeterIdentity[]): string {
+
+    const how      = { Configured: 'As configured', Named: 'As named', Ephemeral: 'Ephemeral', None: 'With nothing' }[Client.credentials] ?? Client.credentials;
+    const known    = Client.identity ? Identities.find(identity => identity.id === Client.identity) : undefined;
+    const method   = { Certificate: 'a certificate', Password: 'a password', TOTP: 'a one-time password', SSHKey: 'an SSH key', None: '' }[Client.method] ?? Client.method;
+    const parts    = [ how ];
+
+    if (known)                 parts.push(known.label);
+    else if (Client.identity)  parts.push(Client.identity);
+    if (Client.login)          parts.push(`login '${Client.login}'`);
+    if (method)                parts.push(method);
+
+    return parts.join(', ') + (Client.role ? ` (${Client.role})` : '');
+
+}
+
+
+/** The names of the four functions a Modbus client sends. */
+const functionNames: Record<number, string> = {
+    3:   'Read Holding Registers',
+    4:   'Read Input Registers',
+    6:   'Write Single Register',
+    16:  'Write Multiple Registers'
+};
+
+
+/** What came of a QueryModbus: what the meter said, whom the station showed it and what it made of it - or why nothing was sent. */
+export function queryAnswerView(Answer: ModbusQueryAnswer, Identities: MeterIdentity[] = []): TemplateResult {
+
+    if (Answer.status === 'Rejected')
+        return html`
+            <div class="modbus-answer">
+                <h3>Nothing sent <span class="chip bad">${Answer.reasonCode ?? 'Rejected'}</span></h3>
+                ${Answer.error ? html`<p class="form-error">${Answer.error}</p>` : nothing}
+            </div>
+        `;
+
+    const tone      = Answer.outcome === 'Answered' ? 'ok' : Answer.outcome === 'Exception' ? 'warn' : 'bad';
+    const client    = Answer.signedInAs;
+    const meter     = Answer.meter;
+    const address   = Answer.address ?? 0;
+
+    return html`
+        <div class="modbus-answer">
+
+            <h3>${functionNames[Answer.function ?? 0] ?? `Function ${Answer.function}`}
+                <span class="chip ${tone}">${Answer.outcome === 'Exception' ? `refused: ${Answer.exception ?? 'exception'} (${Answer.exceptionCode ?? '?'})` : Answer.outcome}</span></h3>
+
+            <div class="kv-list">
+                ${client
+                      ? html`<div class="kv"><span class="k">Signed in</span><span class="v">${signedInText(client, Identities)}</span></div>
+                             ${client.fingerprint ? html`<div class="kv"><span class="k">${client.method === 'SSHKey' ? "Station's key" : "Station's certificate"}</span><span class="v"><code>${client.fingerprint}</code></span></div>` : nothing}`
+                      : nothing}
+                ${meter
+                      ? html`<div class="kv"><span class="k">The meter</span><span class="v">${meter.accepted ? meter.status : `${meter.status} - not believed`}</span></div>
+                             ${meter.tlsVersion ? html`<div class="kv"><span class="k">Security</span><span class="v">${meter.tlsVersion}, <code>${meter.cipherSuite ?? ''}</code></span></div>` : nothing}
+                             ${meter.certificateFingerprint ? html`<div class="kv"><span class="k">Meter's certificate</span><span class="v"><code>${meter.certificateFingerprint}</code></span></div>` : nothing}
+                             ${meter.hostKeyFingerprint ? html`<div class="kv"><span class="k">Meter's host key</span><span class="v"><code>${meter.hostKeyFingerprint}</code></span></div>` : nothing}`
+                      : nothing}
+                ${Answer.url ? html`<div class="kv"><span class="k">Over</span><span class="v"><code>${Answer.url}</code>, ${(Answer.connection ?? '').toLowerCase()} connection</span></div>` : nothing}
+                ${Answer.requestPDU ? html`<div class="kv"><span class="k">Sent</span><span class="v"><code>${spaced(Answer.requestPDU)}</code></span></div>` : nothing}
+                ${Answer.responsePDU ? html`<div class="kv"><span class="k">Answered</span><span class="v"><code>${spaced(Answer.responsePDU)}</code></span></div>` : nothing}
+                ${Answer.runtime !== undefined ? html`<div class="kv"><span class="k">Took</span><span class="v">${Answer.runtime} ms</span></div>` : nothing}
+            </div>
+
+            ${Answer.error ? html`<p class="form-error">${Answer.error}</p>` : nothing}
+
+            ${Answer.registers && Answer.registers.length > 0
+                  ? html`
+                      <div class="table-scroll">
+                          <table class="records modbus-registers">
+                              <thead><tr><th>Address</th><th>Value</th><th>Hex</th><th>Signed</th><th>Text</th></tr></thead>
+                              <tbody>
+                                  ${Answer.registers.map((value, index) => html`
+                                      <tr>
+                                          <td>${address + index}</td>
+                                          <td>${value}</td>
+                                          <td><code>0x${value.toString(16).toUpperCase().padStart(4, '0')}</code></td>
+                                          <td>${value >= 0x8000 ? value - 0x10000 : value}</td>
+                                          <td><code>${textOf(value)}</code></td>
                                       </tr>
                                   `)}
                               </tbody>

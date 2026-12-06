@@ -246,7 +246,8 @@ namespace cloud.charging.open.ChargingStation
         /// SunSpec role a meter knows and its file has the private key.
         /// </summary>
         private Boolean TryLoadIdentity(CertificateEntry                         Entry,
-                                        [NotNullWhen(true)] out MeterIdentity?   Identity)
+                                        [NotNullWhen(true)] out MeterIdentity?   Identity,
+                                        Boolean                                  AnyRole   = false)
         {
 
             Identity = null;
@@ -274,7 +275,7 @@ namespace cloud.charging.open.ChargingStation
             var leaf = collection.FirstOrDefault(certificate => certificate.HasPrivateKey);
             var role = leaf is null ? null : RoleExtractor.TryExtractRole(leaf);
 
-            if (leaf is null || !SunSpecRoles.IsMandatoryRole(role))
+            if (leaf is null || (!AnyRole && !SunSpecRoles.IsMandatoryRole(role)))
             {
                 foreach (var certificate in collection)
                     certificate.Dispose();
@@ -284,7 +285,7 @@ namespace cloud.charging.open.ChargingStation
             Identity = new MeterIdentity(
                            leaf,
                            [.. collection.Where(certificate => !ReferenceEquals(certificate, leaf))],
-                           role!,
+                           role ?? "",
                            Entry.Label,
                            Entry.Id
                        );

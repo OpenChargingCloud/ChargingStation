@@ -292,6 +292,50 @@ export interface ModbusAsk {
     values?:   number[];
 }
 
+/**
+ * One QueryModbus (white paper "QueryModbus"): a request asked as the
+ * station talks to the meter, or signed in otherwise - with another TLS
+ * identity of the store, with an ephemeral certificate or key, or with
+ * nothing -, and over a WebSocket or SSH on a connection of its own.
+ */
+export interface ModbusQueryAsk extends ModbusAsk {
+    identity?:       string;
+    credentials?:    'Configured' | 'Ephemeral' | 'None';
+    newConnection?:  boolean;
+    unit?:           number;
+    /** Seconds, for opening the connection and for the exchange, each: 1 to 60. */
+    timeout?:        number;
+}
+
+/** What came of a QueryModbus, with the names OCPP 1.6 gives them. */
+export interface ModbusQueryAnswer {
+    status:          'Accepted' | 'Rejected';
+    /** Where nothing was sent: UnknownEVSE, NoMeter, UnsupportedFunction, InvalidRequest, UnknownIdentity, IdentityDisabled, NoIdentity, NotApplicable, NotConnected, WriteRoleRequired or Busy. */
+    reasonCode?:     string;
+    evse?:           number;
+    unit?:           number;
+    function?:       number;
+    address?:        number;
+    count?:          number;
+    /** mbaps, ws, wss or ssh. */
+    transport?:      string;
+    url?:            string;
+    /** Existing or New. */
+    connection?:     string;
+    /** Answered, Exception, Untrusted, Refused, Unreachable, TimedOut or Failed. */
+    outcome?:        string;
+    registers?:      number[];
+    exceptionCode?:  number;
+    exception?:      string;
+    requestPDU?:     string;
+    responsePDU?:    string;
+    signedInAs?:     { credentials: string; method: string; login?: string; identity?: string; role?: string; fingerprint?: string; notAfter?: string };
+    meter?:          { accepted: boolean; status: string; certificateFingerprint?: string; rootFingerprint?: string; hostKeyFingerprint?: string; tlsVersion?: string; cipherSuite?: string };
+    /** Milliseconds. */
+    runtime?:        number;
+    error?:          string;
+}
+
 /** What came back, down to the bytes. */
 export interface ModbusAnswer {
     at:          string;
@@ -909,6 +953,12 @@ export const api = {
         states:  ()                      => request<MeterStates>('GET', '/status/meters'),
         /** On a connection of its own, as the identity for what it does. */
         ask:     (ask: ModbusAsk)        => request<ModbusAnswer>('POST', '/meters/modbus', ask, 30_000),
+        /**
+         * A QueryModbus: signed in as asked. Where nothing was sent the
+         * station answers 4xx with status Rejected and the reason code; a
+         * query may wait up to twice its timeout.
+         */
+        query:   (ask: ModbusQueryAsk)   => request<ModbusQueryAnswer>('POST', '/meters/modbus', ask, 130_000),
         /** The charging sessions the meters signed, or were to sign - with their documents. */
         sessions: ()                     => request<SignedSessions>('GET', '/meters/sessions')
     },

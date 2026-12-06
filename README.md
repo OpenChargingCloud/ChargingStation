@@ -72,7 +72,10 @@ The command line itself - at the console and over SSH - is this library's:
 `evses`, how each EVSE stands right now and at what power a car is charging,
 `testconnection <connection> [heartbeat|none]`, which makes a connection
 that is written down once and says what happened and when (see "Trying a
-connection" below), and `restart`, `unlock` and `send`, what a running station
+connection" below), `querymodbus <evse> <function> <address> (<count> | <value> ...)
+[unit <n>] [as <identity> | ephemeral | none] [new] [timeout <s>]`, which asks
+the meter of an EVSE one Modbus request (see "Asking a meter" below), and
+`restart`, `unlock` and `send`, what a running station
 is told to do (see "Who may do what" below).
 The station makes it for every session over SSH, so every program that runs a
 station offers the same commands; a new one is a new file there, tested in
@@ -1459,6 +1462,31 @@ because a meter decides by that role what its peer may do. Whom the meter is
 believed to be is held to a certificate or a root, or learned the first time,
 like a time server. The page also has a Modbus client that asks one request at a
 time, as the identity for what it does.
+
+### Asking a meter
+
+QueryModbus of the white paper
+[QueryModbus](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/SecureModbus/QueryModbus.md)
+sends one Modbus request - a read (3, 4) or a write (6, 16) of registers - to
+the meter of an EVSE, the way the station talks to it, or signed in otherwise:
+as another TLS identity of the store, whatever its role; with a certificate or
+key made for the request and thrown away; or with nothing - to show that a
+meter refuses what it has to refuse. Over a WebSocket or SSH it goes over the
+connection that is up, or one of its own. The meter is held to what its
+configuration holds it to, but a query learns nothing, writes nothing down and
+tells no security event: its answer is the report - the registers or the
+exception, both PDUs, whom the station showed the meter and what it made of
+the meter's certificate or host key -, and where nothing was sent, a reason
+code says why.
+
+A CSMS asks over OCPP 1.6 and 2.1, the command line with `querymodbus`, and
+the Modbus client of the Meters page by choosing how it signs in - all three
+get the same answer. There is no switch for writes: the certificate and the
+role decide. While a transaction runs at the EVSE, the station checks the role
+as well: a write goes only as a certificate whose SunSpec role is
+GridServiceSunSpec or higher, or with the configured credentials over a
+WebSocket or SSH, and is Rejected with `WriteRoleRequired` otherwise. One
+query per meter at a time; a second is `Busy`.
 
 ### Sessions signed by the meter
 
