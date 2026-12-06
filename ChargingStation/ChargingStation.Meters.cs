@@ -528,7 +528,13 @@ namespace cloud.charging.open.ChargingStation
                     return false;
                 }
 
-                metersFile = changed;
+                // Told as learned, by the news of the handshake: only kept as
+                // what the meter is held to.
+                lock (heldLock)
+                {
+                    metersFile = changed;
+                    TellWhatTheMetersAreHeldTo(null);
+                }
 
                 return true;
 
@@ -555,6 +561,9 @@ namespace cloud.charging.open.ChargingStation
 
             lock (evseWatchLock)
                 lastMeters = MetersJSON().ToString(Formatting.None);
+
+            // Before the first handshake, which may learn a pin.
+            StartFollowingWhatTheMetersAreHeldTo();
 
             foreach (var evse in EVSEs)
                 if (metersFile.MeterOf(evse.Id) is MeterConfiguration meter)

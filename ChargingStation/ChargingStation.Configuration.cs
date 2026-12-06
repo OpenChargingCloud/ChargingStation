@@ -441,27 +441,20 @@ namespace cloud.charging.open.ChargingStation
                 if (!ConfigFile.TryReplaceSection(MetersConfiguration.SectionName, file.ToJSON(), out error))
                     return (false, error, true);
 
-                var before = metersFile.MeterOf(evse);
-
-                metersFile = file;
+                // What the meter saved is held to now is the change of whoever
+                // saved it; what another one is held to now was changed by hand
+                // in the file, which this save takes over - see
+                // ChargingStation.MeterPinChanges.cs.
+                lock (heldLock)
+                {
+                    metersFile = file;
+                    TellWhatTheMetersAreHeldTo(changedEVSE => changedEVSE == evse ? Origin : protocols.WWCP.Node.ChangeOrigin.File);
+                }
 
                 Log.Notice(changed is null
                                ? $"{V2GLabelOf(evse)}: its meter is read nowhere now."
                                : $"{V2GLabelOf(evse)}: its meter is read as {changed} now.",
                            "meter", "config");
-
-                // Of a meter read over Modbus/TLS before and after: one read
-                // nowhere now, or somewhere else, is not held to less - it is
-                // another meter.
-                if (!protocols.WWCP.Node.ChangeOrigin.IsOCPP(Origin)    &&
-                    before  is { Endpoint.IsOverAConnection: false }    &&
-                    changed is { Endpoint.IsOverAConnection: false }    &&
-                    before.Endpoint.Server == changed.Endpoint.Server   &&
-                    !(before.Pins ?? ServerPins.None).SameAs(changed.Pins))
-                {
-                    MeterSecurityEvent("ReconfigurationOfSecurityParameters",
-                                       $"{DescribeServer(MeterCertificateUsage, changed.Endpoint.Server)}: held to {changed.Pins?.ToString() ?? "nothing"} (by {Origin ?? "nobody said"})");
-                }
 
             }
             finally

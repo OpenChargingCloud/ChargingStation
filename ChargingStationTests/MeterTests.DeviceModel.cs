@@ -284,11 +284,14 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(success, Is.True, saidWhy);
 
+            var told    = SecurityEventsTold().Length;
             var pin     = new String('b', 64);
             var results = await SetMeterVariables(1, ("RootPins", pin), ("TrustOnFirstUse", "Certificate"), ("RootCAs", "vendor-a"));
 
             Assert.Multiple(() => {
                 Assert.That(results.Select(result => result.AttributeStatus),  Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Accepted), Said(results));
+                Assert.That(SecurityEventsTold().Skip(told).Select(one => one.Type),
+                                                                                Has.None.EqualTo("ReconfigurationOfSecurityParameters"), "the CSMS was told of its own change");
                 Assert.That(Station.Connections.CopyOf(id!)!.Pins?.Roots,       Is.EqualTo(new[] { pin }));
                 Assert.That(Station.Connections.CopyOf(id!)!.Pins?.RootGroup,   Is.EqualTo("vendor-a"));
                 Assert.That(EntryInTheFile(1)!["rootFingerprint"],              Is.Null);
