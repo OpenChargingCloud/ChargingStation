@@ -312,9 +312,14 @@ namespace cloud.charging.open.ChargingStation
                     if (OwnerOf(transaction) is (String peer, ConnectionEntry connection))
                         QueueEnd(transaction.Id, peer, connection);
 
-                    Transactions.Change(transaction.Id, current => current with { EndQueued = true }, TimeProvider.GetUtcNow());
+                    var ended = Transactions.Change(transaction.Id, current => current with { EndQueued = true }, TimeProvider.GetUtcNow());
 
                     Log.Info($"EVSE {transaction.EVSE}: transaction {transaction.Id} ended ({transaction.StopReason}).", "ocpp", "transactions");
+
+                    // Told to nobody, and no message of it in any queue: there
+                    // is nothing it is kept for.
+                    if (ended is not null && !ended.Peers.Values.Any(counted => counted.StartQueued))
+                        Transactions.Forget(ended.Id, TimeProvider.GetUtcNow());
 
                 }
 
@@ -712,6 +717,9 @@ namespace cloud.charging.open.ChargingStation
             if (started && response.IdTokenInfo is not null)
                 Counted(id, peer, counted => counted with { TokenStatus = response.IdTokenInfo.Status.ToString() });
 
+            if (!started && !updated)
+                EndTold(id, peer);
+
             return true;
 
         }
@@ -788,6 +796,10 @@ namespace cloud.charging.open.ChargingStation
             if (Transactions.Of(id)?.PeerOf(peer).TransactionId16 is not UInt64 transactionId16)
             {
                 Log.Warning($"The {Message.Kind} of transaction {id} is let go: {peer} never gave it an id.", "ocpp", "transactions");
+
+                if (Message.Kind == StopTransactionKind)
+                    EndTold(id, peer);
+
                 return true;
             }
 
@@ -842,8 +854,38 @@ namespace cloud.charging.open.ChargingStation
                                     Destination:      SourceRouting.To(Destination)
                                 );
 
-            return stopped.Result.ResultCode == ResultCode.OK;
+            if (stopped.Result.ResultCode != ResultCode.OK)
+                return false;
 
+            EndTold(id, peer);
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private) EndTold(TransactionId, Peer)
+
+        /// <summary>
+        /// The end of a transaction was taken by the back end it is owned by:
+        /// nothing more is told of it, and it is let go of. Kept, it would be
+        /// written anew with every change of every other transaction, for the
+        /// thirty days a queue may hold a message.
+        /// </summary>
+        private void EndTold(String  TransactionId,
+                             String  Peer)
+        {
+            try
+            {
+                lock (transactionsLock)
+                    if (Transactions.Of(TransactionId) is { EndQueued: true } transaction && transaction.Owner == Peer)
+                        Transactions.Forget(TransactionId, TimeProvider.GetUtcNow());
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Transaction {TransactionId}, whose end {Peer} took, could not be let go of: {e.Message}", "ocpp", "transactions");
+            }
         }
 
         #endregion

@@ -425,6 +425,27 @@ namespace cloud.charging.open.ChargingStation.Transactions
 
         #endregion
 
+        #region Forget(Id, Now)
+
+        /// <summary>
+        /// Let go of the transaction of that id: an ended one nothing is told of
+        /// any more - its end was taken by its back end, or it had none. Every
+        /// change writes all that are kept; one kept for no use makes every
+        /// later change of every other one the slower.
+        /// </summary>
+        /// <exception cref="IOException">When it could not be written down.</exception>
+        public void Forget(String          Id,
+                           DateTimeOffset  Now)
+        {
+            lock (sync)
+            {
+                if (transactions.Remove(Id))
+                    Write(Now);
+            }
+        }
+
+        #endregion
+
         #region (private) Write(Now)
 
         /// <summary>

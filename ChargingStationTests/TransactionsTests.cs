@@ -225,19 +225,25 @@ namespace cloud.charging.open.ChargingStation.Tests
             var (started, startError) = await station!.PresentToken("reader", null, ACard);
             Assert.That(started, Is.Not.Null, startError);
 
-            var (stopped, stopError) = await station.PresentToken("reader", null, ACard);
-            Assert.That(stopped, Is.Not.Null, stopError);
-
-            Assert.That(await Within(() => station.Transactions.All.SingleOrDefault() is { EndQueued: true }), Is.True,
-                        "the end of the transaction was not queued: " + String.Join(", ", station.Transactions.All.Select(transaction => transaction.ToJSON().ToString(Newtonsoft.Json.Formatting.None))));
-
             var id = station.Transactions.All.Single().Id;
 
-            // What the CSMS answered is kept once its answer is in.
+            // What the CSMS answered is kept once its answer is in - looked at
+            // before the end, after which the transaction is let go of.
             Assert.That(await Within(() => station.Transactions.Of(id)?.PeerOf(Owner).TokenStatus is not null), Is.True,
                         "what the CSMS answered of the token was not kept");
 
             var transaction = station.Transactions.Of(id)!;
+
+            var (stopped, stopError) = await station.PresentToken("reader", null, ACard);
+            Assert.That(stopped, Is.Not.Null, stopError);
+
+            // Its end taken by the CSMS, nothing more is told of it: it is let
+            // go of, in memory and on disk.
+            Assert.That(await Within(() => station.Transactions.Of(id) is null), Is.True,
+                        "the transaction was kept after its end was told: " + String.Join(", ", station.Transactions.All.Select(kept => kept.ToJSON().ToString(Newtonsoft.Json.Formatting.None))));
+
+            Assert.That(File.ReadAllText(Path.Combine(directory, TransactionStore.DefaultFileName)), Does.Not.Contain(id),
+                        "the transaction is still on disk after its end was told");
 
             if (Version == "2.1")
             {
@@ -257,7 +263,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                     Assert.That(events[0]["evse"]?.   Value<Int32>("connectorId"),                                     Is.EqualTo(1));
                     Assert.That(events[1]["transactionInfo"]?.Value<String>("stoppedReason"),                         Is.EqualTo("Local"));
 
-                    Assert.That(transaction.PeerOf(Owner).NextSeqNo,                                                  Is.EqualTo(2));
+                    Assert.That(transaction.PeerOf(Owner).NextSeqNo,                                                  Is.EqualTo(1), "the seqNo counted after the start");
                     Assert.That(transaction.PeerOf(Owner).TokenStatus,                                                Is.EqualTo("Accepted"));
 
                 });
@@ -289,7 +295,6 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.Multiple(() => {
                 Assert.That(transaction.Owner,       Is.EqualTo(Owner));
-                Assert.That(transaction.StopReason,  Is.EqualTo("Local"));
                 Assert.That(File.Exists(Path.Combine(directory, TransactionStore.DefaultFileName)), Is.True, "the transactions are not on disk");
             });
 
@@ -380,14 +385,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             station = await TestStations.Booted(TestStations.New(directory), directory);
 
-            Assert.That(await Within(() => station.Transactions.Of(running.Id) is { EndQueued: true }), Is.True, "the transaction of before was not ended");
-
-            var ended = station.Transactions.Of(running.Id)!;
-
-            Assert.Multiple(() => {
-                Assert.That(ended.Owner,       Is.EqualTo(owner));
-                Assert.That(ended.StopReason,  Is.EqualTo("PowerLoss"));
-            });
+            Assert.That(running.Owner, Is.EqualTo(owner));
 
             if (Version == "2.1")
             {
@@ -417,19 +415,23 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             }
 
+            // Its end taken, it is let go of.
+            Assert.That(await Within(() => station.Transactions.Of(running.Id) is null), Is.True, "the transaction of before was kept after its end was told");
+
         }
 
         #endregion
 
-        #region AStationWithoutABackEnd_KeepsItsSessionsAsTransactions_AndTellsNobody()
+        #region AStationWithoutABackEnd_KeepsItsSessionsAsTransactions_TellsNobody_AndLetsGoOfThemAtTheirEnd()
 
         /// <summary>
         /// A station that connects to nobody has no owner for a transaction: it
-        /// keeps its sessions as transactions all the same, queues nothing, and
-        /// says so.
+        /// keeps its sessions as transactions all the same while they run,
+        /// queues nothing, and lets go of each at its end - nothing will ever
+        /// be told of it.
         /// </summary>
         [Test]
-        public async Task AStationWithoutABackEnd_KeepsItsSessionsAsTransactions_AndTellsNobody()
+        public async Task AStationWithoutABackEnd_KeepsItsSessionsAsTransactions_TellsNobody_AndLetsGoOfThemAtTheirEnd()
         {
 
             station = await TestStations.Started(station!, directory);
@@ -437,17 +439,55 @@ namespace cloud.charging.open.ChargingStation.Tests
             var (started, startError) = await station.PresentToken("reader", null, ACard);
             Assert.That(started, Is.Not.Null, startError);
 
-            var (stopped, stopError) = await station.PresentToken("reader", null, ACard);
-            Assert.That(stopped, Is.Not.Null, stopError);
-
-            Assert.That(await Within(() => station.Transactions.All.SingleOrDefault() is { EndQueued: true }), Is.True, "the transaction did not end");
-
             var transaction = station.Transactions.All.Single();
 
             Assert.Multiple(() => {
-                Assert.That(transaction.Owner,  Is.Null);
-                Assert.That(transaction.Peers,  Is.Empty);
+                Assert.That(transaction.IsRunning,  Is.True);
+                Assert.That(transaction.Owner,      Is.Null);
+                Assert.That(transaction.Peers,      Is.Empty);
             });
+
+            var (stopped, stopError) = await station.PresentToken("reader", null, ACard);
+            Assert.That(stopped, Is.Not.Null, stopError);
+
+            Assert.That(await Within(() => station.Transactions.All.Count == 0), Is.True,
+                        "an ended transaction nobody is told of was kept: " + String.Join(", ", station.Transactions.All.Select(kept => kept.ToJSON().ToString(Newtonsoft.Json.Formatting.None))));
+
+            Assert.That(File.ReadAllText(Path.Combine(directory, TransactionStore.DefaultFileName)), Does.Not.Contain(transaction.Id),
+                        "an ended transaction nobody is told of is still on disk");
+
+        }
+
+        #endregion
+
+        #region ManySessionsInARow_KeepTheStoreSmall()
+
+        /// <summary>
+        /// A thousand sessions one after the other at a station without a back
+        /// end leave nothing behind in its store - which is written whole at
+        /// every change, so that what it keeps for no use slows every later
+        /// change down: the race of an app and a card of LocalAppTests, 5000
+        /// rounds, hung for it.
+        /// </summary>
+        [Test]
+        public async Task ManySessionsInARow_KeepTheStoreSmall()
+        {
+
+            station = await TestStations.Started(station!, directory);
+
+            for (var session = 0; session < 1000; session++)
+            {
+
+                var (started, startError) = await station.PresentToken("reader", null, ACard);
+                Assert.That(started, Is.Not.Null, startError);
+
+                var (stopped, stopError) = await station.PresentToken("reader", null, ACard);
+                Assert.That(stopped, Is.Not.Null, stopError);
+
+            }
+
+            Assert.That(await Within(() => station.Transactions.All.Count == 0), Is.True,
+                        $"{station.Transactions.All.Count} ended transactions nobody is told of were kept");
 
         }
 
