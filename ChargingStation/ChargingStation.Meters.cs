@@ -457,6 +457,10 @@ namespace cloud.charging.open.ChargingStation
                                           SslPolicyErrors    PolicyErrors)
         {
 
+            // What it showed, to judge it again without a connection where a
+            // root is to be taken away (white paper "Secure Modbus", 9.2).
+            KeepWhatAMeterShowed(Endpoint.Server, Certificate, Chain, PolicyErrors);
+
             var judgement = JudgeServer(MeterCertificateUsage,
                                         Endpoint.Server,
                                         metersFile.MeterOf(EVSE)?.Pins,
@@ -609,13 +613,92 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// The store changed: a meter that had no identity to be shown, or whose
-        /// certificate chained to no root, may now have one.
+        /// certificate chained to no root, may now have one - and one that was
+        /// believed through a root that no longer vouches for it is connected
+        /// anew.
         /// </summary>
         private void TryTheMetersAgain()
         {
+
             foreach (var meter in meters.Values)
                 meter.TryAgainNow();
+
+            _ = ConnectAnewWhereTheRootIsGone();
+
         }
+
+        #endregion
+
+        #region (private) ConnectAnewWhereTheRootIsGone()
+
+        /// <summary>
+        /// Connect anew to every meter read over Modbus/TLS that was believed
+        /// through a root of the store which no longer vouches for it: deleted,
+        /// switched off, or no longer for "meter" or the meter's group of roots
+        /// (white paper "Secure Modbus", section 9.2).
+        /// </summary>
+        /// <remarks>
+        /// A connection to a meter is kept, and its certificate is looked at
+        /// only when it is made: without this, a meter would go on being read
+        /// on the strength of a root that was taken away. A meter read over a
+        /// WebSocket is the node's to connect anew, as every connection of the
+        /// type "EnergyMeter" is.
+        /// </remarks>
+        private async Task ConnectAnewWhereTheRootIsGone()
+        {
+
+            if (!started)
+                return;
+
+            await meterChanges.WaitAsync();
+
+            try
+            {
+                foreach (var (id, meter) in meters.ToArray())
+                {
+
+                    if (readAs.GetValueOrDefault(id) is not MeterConfiguration configuration ||
+                        configuration.Endpoint.Over is not null                                ||
+                        JudgedAs(configuration) is not String server                           ||
+                        MetersNotBelieved([ server ]) is not [ protocols.WWCP.Node.ServerJudgement judgement ])
+                    {
+                        continue;
+                    }
+
+                    Log.Notice($"{meter.About}: its meter at {meter.Endpoint} is connected anew, because the root '{judgement.AnchoredBy ?? judgement.RootFingerprint}' it was believed through no longer vouches for it.",
+                               "meter", "certificates", "security");
+
+                    await EndMeter(id);
+                    StartMeter(configuration);
+
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The meters could not be connected anew after a change of the roots: {e.Message}", "meter", "certificates");
+            }
+            finally
+            {
+                meterChanges.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region ServersOf(Service)
+
+        /// <summary>
+        /// The servers judged as meters are the node's connections of the type
+        /// "EnergyMeter" and the meters this station reads over Modbus/TLS.
+        /// </summary>
+        public override IEnumerable<String> ServersOf(String Service)
+
+            => Service == MeterCertificateUsage
+                   ? [.. base.ServersOf(Service).
+                             Concat  (EVSEs.Select(evse => JudgedAs(metersFile.MeterOf(evse.Id))).OfType<String>()).
+                             Distinct(StringComparer.OrdinalIgnoreCase)]
+                   : base.ServersOf(Service);
 
         #endregion
 
