@@ -954,7 +954,7 @@ namespace cloud.charging.open.ChargingStation
 
             Log.Info($"'{user.Id}' is changing how a meter is read.", "meter", "config", "web");
 
-            var (success, error, notSaved) = await Station.UpdateMeterConfiguration(json, Request.CancellationToken);
+            var (success, error, notSaved) = await Station.UpdateMeterConfiguration(json, Request.CancellationToken, protocols.WWCP.Node.ChangeOrigin.Web(user.Id.ToString()));
 
             if (!success)
                 return NotChanged(Request, HTTPStatusCode.BadRequest, error ?? "How the meter is read could not be changed.", notSaved);

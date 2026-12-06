@@ -74,9 +74,11 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// What a TLS root of this station's store may be told it is for, where
-        /// it vouches for its meters and nothing else.
+        /// it vouches for its meters and nothing else - read over Modbus/TLS,
+        /// or over a connection of the type EnergyMeter over wss://, which the
+        /// node judges for the same (see WWCPNode.CertificateUsageOf).
         /// </summary>
-        public const String  MeterCertificateUsage  = "meter";
+        public const String  MeterCertificateUsage  = CertificateUsages.Meter;
 
         /// <summary>
         /// How long a lesson of trust on first use waits for a reconfiguration
@@ -347,13 +349,94 @@ namespace cloud.charging.open.ChargingStation
                                                             CancellationToken  CancellationToken)
         {
 
-            var url         = URL.ToString();
-
-            var connection  = Connections.Connections.FirstOrDefault(entry => entry.ConnectionType == protocols.WWCP.Node.Connections.ConnectionType.EnergyMeter &&
-                                                                              entry.URL.ToString() == url)
-                                  ?? throw new InvalidOperationException($"No connection to an energy meter at {url} is written down: add one of the type 'EnergyMeter', with what this station signs in with there.");
+            var connection  = MeterConnectionOf(URL)
+                                  ?? throw new InvalidOperationException($"No connection to an energy meter at {URL} is written down: add one of the type 'EnergyMeter', with what this station signs in with there.");
 
             return ExchangeWithMeter(connection.Id, Unit, Request, CancellationToken);
+
+        }
+
+        #endregion
+
+        #region (private) JudgedAs(Meter) / DescribeServer(Service, Server)
+
+        /// <summary>
+        /// The meter as the node's judgements of servers name it: its host and
+        /// port over Modbus/TLS, the host of its connection over wss:// - or
+        /// null where it is read without TLS of its own, over ws:// or ssh://.
+        /// </summary>
+        private static String? JudgedAs(MeterConfiguration? Meter)
+
+            => Meter?.Endpoint.Over is not org.GraphDefined.Vanaheimr.Hermod.HTTP.URL over
+                   ? Meter?.Endpoint.Server
+                   : over.ToString().StartsWith("wss://", StringComparison.OrdinalIgnoreCase)
+                         ? over.Host.ToString()
+                         : null;
+
+        /// <summary>
+        /// A meter as a security event names it: the EVSEs it is the meter of,
+        /// and where it is - "EVSE 1 (10.0.0.5:802)" (white paper "Secure
+        /// Modbus", section 9.3).
+        /// </summary>
+        public override String DescribeServer(String  Service,
+                                              String  Server)
+        {
+
+            if (Service != MeterCertificateUsage)
+                return base.DescribeServer(Service, Server);
+
+            var evses = EVSEs.Where (evse => JudgedAs(metersFile.MeterOf(evse.Id)) == Server).
+                              Select(evse => evse.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)).
+                              ToArray();
+
+            return evses.Length switch {
+                       0  => Server,
+                       1  => $"EVSE {evses[0]} ({Server})",
+                       _  => $"EVSEs {String.Join(", ", evses)} ({Server})"
+                   };
+
+        }
+
+        #endregion
+
+        #region (private) MeterSecurityEvent(Type, TechInfo)
+
+        /// <summary>
+        /// Tell the CSMS of a security event of a meter this station reads, by
+        /// the OCPP node of every version, now or once it is in reach.
+        /// </summary>
+        private void MeterSecurityEvent(String  Type,
+                                        String  TechInfo)
+        {
+
+            Log.Notice($"Security event {Type} for the CSMS: {TechInfo}", "meter", "ocpp", "security");
+
+            try
+            {
+                ReportSecurityEvent(null, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The security event '{Type}' could not be queued: {e.Message}", "meter", "ocpp", "security");
+            }
+
+        }
+
+        #endregion
+
+        #region (private) MeterConnectionOf(URL)
+
+        /// <summary>
+        /// The connection of the type "EnergyMeter" a meter of the given URL is
+        /// read over, or null where none is written down.
+        /// </summary>
+        private ConnectionEntry? MeterConnectionOf(org.GraphDefined.Vanaheimr.Hermod.HTTP.URL URL)
+        {
+
+            var url = URL.ToString();
+
+            return Connections?.Connections.FirstOrDefault(entry => entry.ConnectionType == protocols.WWCP.Node.Connections.ConnectionType.EnergyMeter &&
+                                                                    entry.URL.ToString() == url);
 
         }
 

@@ -22,7 +22,11 @@ using System.Text.RegularExpressions;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
+
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
+using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
@@ -102,10 +106,71 @@ namespace cloud.charging.open.ChargingStation
                        "State"          => meter is null
                                                ? "notRead"
                                                : MeterOf(EVSE)?.StatusJSON().Value<String>("state") ?? "notStarted",
-                       _                => null
+                       _                => MeterTLSValue(meter, Variable)
                    };
 
         }
+
+        /// <summary>
+        /// The variables of what the meter's certificate is held to, and how it
+        /// was judged at its last handshake: as for a name server (white paper
+        /// "Secure Modbus", section 9.1). Empty, and the defaults, where the
+        /// meter is read without TLS of its own - over ws:// or ssh://, or
+        /// nowhere.
+        /// </summary>
+        private String? MeterTLSValue(MeterConfiguration?  Meter,
+                                      String               Variable)
+        {
+
+            if (!MeterPinVariables.Contains(Variable, StringComparer.OrdinalIgnoreCase) &&
+                !MeterJudgementVariables.Contains(Variable, StringComparer.OrdinalIgnoreCase))
+                return null;
+
+            var server     = JudgedAs(Meter);
+            var pins       = server is null ? null : PinsOf(Meter!);
+            var judgement  = server is null ? null : LastJudgementOf(MeterCertificateUsage, server);
+
+            return Variable switch {
+                       "CertificatePins"         => String.Join(",", pins?.Certificates ?? []),
+                       "RootPins"                => String.Join(",", pins?.Roots        ?? []),
+                       "RootCAs"                 => pins?.RootGroup ?? "",
+                       "OnPinMismatch"           => Capitalized((pins?.OnMismatch ?? PinMismatch.Refuse).AsText()),
+                       "TrustOnFirstUse"         => Capitalized(pins?.TrustOnFirstUse.AsText() ?? "none"),
+                       "Problem"                 => judgement is { Accepted: false } ? "true" : "false",
+                       "CertificateStatus"       => judgement is null ? "" : Capitalized(judgement.Outcome),
+                       "CertificateFingerprint"  => judgement?.CertificateFingerprint ?? "",
+                       "RootFingerprint"         => judgement?.RootFingerprint        ?? "",
+                       "KnownSince"              => server is not null && KnownServers.Get(MeterCertificateUsage, server) is KnownServer known
+                                                        ? known.Since.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)
+                                                        : "",
+                       _                         => null
+                   };
+
+            static String Capitalized(String Word)
+                => Word.Length > 0 ? Char.ToUpperInvariant(Word[0]) + Word[1..] : Word;
+
+        }
+
+        /// <summary>
+        /// What the certificate of a meter read over TLS is held to: what its
+        /// entry says over Modbus/TLS, what its connection says over wss:// -
+        /// null for nothing, and where no such connection is written down.
+        /// </summary>
+        private ServerPins? PinsOf(MeterConfiguration Meter)
+
+            => Meter.Endpoint.Over is org.GraphDefined.Vanaheimr.Hermod.HTTP.URL over
+                   ? MeterConnectionOf(over) is { IsKeyPinned: false } connection ? connection.Pins : null
+                   : Meter.Pins;
+
+        /// <summary>
+        /// The variables of a meter that say what its certificate is held to.
+        /// </summary>
+        private static readonly String[] MeterPinVariables        = [ "CertificatePins", "RootPins", "RootCAs", "OnPinMismatch", "TrustOnFirstUse" ];
+
+        /// <summary>
+        /// The variables of a meter that say how it was judged at its last handshake.
+        /// </summary>
+        private static readonly String[] MeterJudgementVariables  = [ "Problem", "CertificateStatus", "CertificateFingerprint", "RootFingerprint", "KnownSince" ];
 
         /// <summary>
         /// Where a meter is read, as a URL: mbaps:// for Modbus/TLS, or the
@@ -140,17 +205,20 @@ namespace cloud.charging.open.ChargingStation
         /// How the meter of an EVSE is read after the given variables were set:
         /// null for nowhere - or why they cannot be set.
         /// </summary>
-        private Boolean TrySetMeterVariables(Byte                                EVSE,
-                                             IReadOnlyDictionary<String, String>  Values,
-                                             out MeterConfiguration?             Changed,
-                                             out String?                         Error)
+        /// <param name="ConnectionPins">What the server of the wss:// connection the meter is read over is to be held to, where the request says so: the connection's, and not the meter's entry.</param>
+        private Boolean TrySetMeterVariables(Byte                                         EVSE,
+                                             IReadOnlyDictionary<String, String>           Values,
+                                             out MeterConfiguration?                      Changed,
+                                             out (String Connection, ServerPins? Pins)?   ConnectionPins,
+                                             out String?                                  Error)
         {
 
             var meter = metersFile.MeterOf(EVSE);
             var where = $"{nameof(OCPPv2_1.ModbusTLSClientController)}[{EVSE}]";
 
-            Changed   = meter;
-            Error     = null;
+            Changed         = meter;
+            ConnectionPins  = null;
+            Error           = null;
 
             #region Where it is read: URL and Unit
 
@@ -242,6 +310,46 @@ namespace cloud.charging.open.ChargingStation
 
             #endregion
 
+            #region What its certificate is held to: CertificatePins, RootPins, RootCAs, OnPinMismatch, TrustOnFirstUse
+
+            if (MeterPinVariables.Any(Values.ContainsKey))
+            {
+
+                // Where the meter is read once the request is set: a URL sent
+                // with the pins is the one they are of.
+                var over = Changed!.Endpoint.Over;
+
+                if (JudgedAs(Changed) is null)
+                    return Fail($"The meter of EVSE {EVSE} is read over {URLOf(Changed.Endpoint)}, without TLS of its own: there is no certificate of it to hold it to.", out Error);
+
+                ConnectionEntry? connection = null;
+
+                if (over is org.GraphDefined.Vanaheimr.Hermod.HTTP.URL overURL)
+                {
+
+                    connection = MeterConnectionOf(overURL);
+
+                    if (connection is null)
+                        return Fail($"No connection of the type 'EnergyMeter' to {URLOf(Changed.Endpoint)} is written down, whose server could be held to a certificate.", out Error);
+
+                    if (connection.IsKeyPinned)
+                        return Fail($"The connection '{connection.Description.FirstText()}' knows its server by the pin of its key, and asks no CA: there is no certificate to hold it to.", out Error);
+
+                }
+
+                if (!TryPinsAfter(connection is null ? Changed.Pins : connection.Pins, Values, where, out var pins, out Error))
+                    return false;
+
+                if (connection is null)
+                    Changed = Changed with { Pins = pins };
+
+                else
+                    ConnectionPins = (connection.Id, pins);
+
+            }
+
+            #endregion
+
             return true;
 
             static Boolean Fail(String Why, out String? Error)
@@ -249,6 +357,79 @@ namespace cloud.charging.open.ChargingStation
                 Error = Why;
                 return false;
             }
+
+        }
+
+        #endregion
+
+        #region (private static) TryPinsAfter(Now, Values, Where, out Pins, out Error)
+
+        /// <summary>
+        /// What a meter's certificate is held to once the given variables are
+        /// set - each replacing what it says, the rest kept - read as the
+        /// configuration file reads it, so that what the file refuses is
+        /// refused here: a fingerprint that is none, more than 16, a group of
+        /// roots no mark can name, a mismatch said of a meter held to nothing.
+        /// </summary>
+        /// <param name="Now">What it is held to now; null for nothing.</param>
+        private static Boolean TryPinsAfter(ServerPins?                          Now,
+                                            IReadOnlyDictionary<String, String>  Values,
+                                            String                               Where,
+                                            out ServerPins?                      Pins,
+                                            out String?                          Error)
+        {
+
+            var json = new JObject();
+
+            Now?.WriteInto(json);
+
+            static String[] ListOf(String Value)
+                => Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            foreach (var (variable, key) in new[] { ("CertificatePins", "certificateFingerprint"), ("RootPins", "rootFingerprint") })
+            {
+                if (Values.TryGetValue(variable, out var sent))
+                {
+
+                    json.Remove(key);
+                    json.Remove(key + "s");
+
+                    if (ListOf(sent) is { Length: > 0 } fingerprints)
+                        json[key + "s"] = new JArray(fingerprints);
+
+                }
+            }
+
+            if (Values.TryGetValue("RootCAs", out var group))
+            {
+                json.Remove("rootGroup");
+                if (group.Trim().Length > 0)
+                    json["rootGroup"] = group.Trim();
+            }
+
+            if (Values.TryGetValue("TrustOnFirstUse", out var learn))
+            {
+                json.Remove("trustOnFirstUse");
+                if (!String.Equals(learn, "None", StringComparison.OrdinalIgnoreCase))
+                    json["trustOnFirstUse"] = learn.ToLowerInvariant();
+            }
+
+            if (Values.TryGetValue("OnPinMismatch", out var onMismatch))
+            {
+                json.Remove("onMismatch");
+                if (!String.Equals(onMismatch, "Refuse", StringComparison.OrdinalIgnoreCase))
+                    json["onMismatch"] = onMismatch.ToLowerInvariant();
+            }
+
+            // What a mismatch comes to goes with the last pin taken away, as on
+            // a page: unless it was sent, which is then refused, because it says
+            // something of pins there are none of.
+            else if (json["certificateFingerprint"] is null && json["certificateFingerprints"] is null &&
+                     json["rootFingerprint"]        is null && json["rootFingerprints"]        is null &&
+                     json["trustOnFirstUse"]        is null)
+                json.Remove("onMismatch");
+
+            return ServerPins.TryParse(json, Where, out Pins, out Error);
 
         }
 
@@ -268,9 +449,10 @@ namespace cloud.charging.open.ChargingStation
 
             public IEnumerable<String> Meters                  => [.. Station.EVSEs.Select(evse => evse.Id.ToString(CultureInfo.InvariantCulture))];
 
-            public IEnumerable<String> MeterVariables          => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", "ReadRole", "WriteRole", "State" ];
+            public IEnumerable<String> MeterVariables          => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", "ReadRole", "WriteRole", "State",
+                                                                    .. MeterPinVariables, .. MeterJudgementVariables ];
 
-            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity" ];
+            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", .. MeterPinVariables ];
 
             public String? Value(String Variable)
                 => Station.MeterControllerValue(Variable);
@@ -301,7 +483,7 @@ namespace cloud.charging.open.ChargingStation
 
                 // Every meter of the request is checked before any is changed:
                 // a request either changes every meter it names, or none.
-                var changes  = new List<(Byte EVSE, MeterConfiguration? Changed, Int32[] Indices)>();
+                var changes  = new List<(Byte EVSE, MeterConfiguration? Changed, (String Connection, ServerPins? Pins)? ConnectionPins, Boolean OfTheEntry, Int32[] Indices)>();
                 var refused  = false;
 
                 foreach (var group in Enumerable.Range(0, Entries.Count).GroupBy(index => (Entries[index].Component as OCPPv2_1.ModbusTLSClientController)?.Meter))
@@ -341,7 +523,7 @@ namespace cloud.charging.open.ChargingStation
                     if (values.Count < indices.Length)
                         continue;
 
-                    if (!Station.TrySetMeterVariables(evse, values, out var changed, out var error))
+                    if (!Station.TrySetMeterVariables(evse, values, out var changed, out var connectionPins, out var error))
                     {
                         foreach (var index in indices)
                             Result(index, OCPPv2_1.SetVariableStatus.Rejected, "InvalidValue", error);
@@ -349,18 +531,33 @@ namespace cloud.charging.open.ChargingStation
                         continue;
                     }
 
-                    changes.Add((evse, changed, indices));
+                    // The meter's entry is written unless all that changed are
+                    // the pins of the connection it is read over.
+                    changes.Add((evse,
+                                 changed,
+                                 connectionPins,
+                                 connectionPins is null || values.Keys.Any(name => !MeterPinVariables.Contains(name, StringComparer.OrdinalIgnoreCase)),
+                                 indices));
 
                 }
 
                 if (!refused)
                 {
-                    foreach (var (evse, changed, indices) in changes)
+                    foreach (var (evse, changed, connectionPins, ofTheEntry, indices) in changes)
                     {
 
-                        var (success, error, notSaved) = await Station.UpdateMeterConfiguration(
+                        var success   = true;
+                        var notSaved  = false;
+                        String? error = null;
+
+                        if (connectionPins is { } held)
+                            success = Station.Connections.TrySetPins(held.Connection, held.Pins, out error, out notSaved);
+
+                        if (success && ofTheEntry)
+                            (success, error, notSaved) = await Station.UpdateMeterConfiguration(
                                                                    changed?.ToJSON() ?? new JObject(new JProperty("evse", evse)),
-                                                                   CancellationToken
+                                                                   CancellationToken,
+                                                                   protocols.WWCP.Node.ChangeOrigin.OCPP("CSMS")
                                                                );
 
                         foreach (var index in indices)

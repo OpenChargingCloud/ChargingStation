@@ -360,9 +360,11 @@ namespace cloud.charging.open.ChargingStation
         /// EVSEs' meters are not touched.
         /// </para>
         /// </remarks>
+        /// <param name="Origin">Who made the change - see ChangeOrigin -, or null where nobody said. A change of what the meter's certificate is held to that a CSMS did not make itself is told to it as ReconfigurationOfSecurityParameters (white paper "Secure Modbus", section 9.1).</param>
         /// <returns>Whether it was changed; why not; and whether that was the configuration file's doing.</returns>
         public async Task<(Boolean Success, String? Error, Boolean NotSaved)> UpdateMeterConfiguration(JObject            JSON,
-                                                                                                       CancellationToken  CancellationToken   = default)
+                                                                                                       CancellationToken  CancellationToken   = default,
+                                                                                                       String?            Origin              = null)
         {
 
             var path = MetersConfiguration.SectionName;
@@ -439,12 +441,27 @@ namespace cloud.charging.open.ChargingStation
                 if (!ConfigFile.TryReplaceSection(MetersConfiguration.SectionName, file.ToJSON(), out error))
                     return (false, error, true);
 
+                var before = metersFile.MeterOf(evse);
+
                 metersFile = file;
 
                 Log.Notice(changed is null
                                ? $"{V2GLabelOf(evse)}: its meter is read nowhere now."
                                : $"{V2GLabelOf(evse)}: its meter is read as {changed} now.",
                            "meter", "config");
+
+                // Of a meter read over Modbus/TLS before and after: one read
+                // nowhere now, or somewhere else, is not held to less - it is
+                // another meter.
+                if (!protocols.WWCP.Node.ChangeOrigin.IsOCPP(Origin)    &&
+                    before  is { Endpoint.IsOverAConnection: false }    &&
+                    changed is { Endpoint.IsOverAConnection: false }    &&
+                    before.Endpoint.Server == changed.Endpoint.Server   &&
+                    !(before.Pins ?? ServerPins.None).SameAs(changed.Pins))
+                {
+                    MeterSecurityEvent("ReconfigurationOfSecurityParameters",
+                                       $"{DescribeServer(MeterCertificateUsage, changed.Endpoint.Server)}: held to {changed.Pins?.ToString() ?? "nothing"} (by {Origin ?? "nobody said"})");
+                }
 
             }
             finally
