@@ -175,6 +175,14 @@ namespace cloud.charging.open.ChargingStation
             var now          = TimeProvider.GetUtcNow();
             var reservation  = cs02.ReservationOf(OCPPv2_1.EVSE_Id.Parse(evse.Id));
 
+            // Somebody pays for it on the CSMS's page - see
+            // ChargingStation.WebPayments.cs.
+            if (WhilePaying(evse.Id, now) is String paying)
+            {
+                Error = paying;
+                return false;
+            }
+
             // As a type of token, the card the app holds up is a card: a hold
             // made for somebody's card lets in their app, and nobody else's.
             if (reservation is not null &&

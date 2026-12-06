@@ -447,6 +447,7 @@ html, body.kiosk-body {
     &.available    { border-left-color: $kiosk-free;      }
     &.occupied     { border-left-color: $kiosk-charging;  }
     &.reserved     { border-left-color: $kiosk-reserved;  }
+    &.paying       { border-left-color: $kiosk-reserved;  }
     &.inoperative  { border-left-color: $kiosk-out; opacity: 0.6; }
 
     // Out of contact with the station. Not an error state of the outlet - the
@@ -516,6 +517,7 @@ html, body.kiosk-body {
     .available &    { color: $kiosk-free;      }
     .occupied  &    { color: $kiosk-charging;  }
     .reserved  &    { color: $kiosk-reserved;  }
+    .paying    &    { color: $kiosk-reserved;  }
     .inoperative &  { color: $kiosk-out;       }
     .unknown     &  { color: $kiosk-out;       }
 
@@ -601,6 +603,17 @@ html, body.kiosk-body {
         margin-left: 0.35vmin;
     }
 
+}
+
+// Somebody paying for an outlet on their phone: said, and for whom not.
+.kiosk-paying {
+    margin-top:      auto;
+    padding:         1vmin 1.4vmin;
+    border-radius:   0.8vmin;
+    background:      rgba(217, 164, 65, 0.14);
+    color:           $kiosk-reserved;
+    font-size:       max(11px, #{card(5.3)});
+    line-height:     1.35;
 }
 
 // An outlet that is held says so and says for how long, and deliberately does

@@ -192,7 +192,13 @@ namespace cloud.charging.open.ChargingStation
 
             var reader  = Readers.FirstOrDefault(candidate => candidate.EVSEId == EVSE.Id && candidate.Enabled);
 
-            var qrCode  = status == EVSEStatus.Available
+            // Somebody paying for it on the CSMS's page: no code for anybody
+            // else to pay with meanwhile.
+            var payment = session is null
+                              ? PaymentJSON(EVSE.Id, Now)
+                              : null;
+
+            var qrCode  = status == EVSEStatus.Available && payment is null
                               ? WebPaymentURL(EVSE.Id, Now)
                               : null;
 
@@ -237,6 +243,9 @@ namespace cloud.charging.open.ChargingStation
                                                                  )),
 
                        new JProperty("reservation",        reservation),
+
+                       // Until when somebody pays for it, while they do.
+                       new JProperty("payment",            payment),
 
                        new JProperty("messages",           DisplayMessagesJSON(MessageStateOf(EVSE), EVSE.Id, Now)),
 
@@ -393,6 +402,14 @@ namespace cloud.charging.open.ChargingStation
 
             var now          = TimeProvider.GetUtcNow();
             var reservation  = cs02.ReservationOf(OCPPv2_1.EVSE_Id.Parse(EVSEId));
+
+            // Somebody else pays for it on the CSMS's page - see
+            // ChargingStation.WebPayments.cs.
+            if (WhilePaying(EVSEId, now) is String paying)
+            {
+                Error = paying;
+                return false;
+            }
 
             // An outlet held for somebody is held against a card, and a payment
             // at the screen carries no card. Letting one in would hand somebody
@@ -674,8 +691,9 @@ namespace cloud.charging.open.ChargingStation
             {
 
                 // A card that charges here stops, above; a new one waits for
-                // the restart that waits for the others.
-                if (WhyNoSessionStarts() is String notNow)
+                // the restart that waits for the others, and for whoever pays
+                // for this EVSE on the CSMS's page.
+                if ((WhyNoSessionStarts() ?? WhilePaying(evse.Id, now)) is String notNow)
                 {
                     Error = notNow;
                     return false;

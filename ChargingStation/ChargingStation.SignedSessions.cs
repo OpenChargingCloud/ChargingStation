@@ -99,19 +99,22 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
-        #region (private) SessionBegan(EVSEId)
+        #region (private) SessionBegan(EVSEId, RemoteStartId = null)
 
         /// <summary>
         /// A session began at an EVSE: tell its meter, where it signs sessions,
         /// and the back end, as a transaction - see ChargingStation.Transactions.cs.
         /// </summary>
-        private void SessionBegan(Byte EVSEId)
+        /// <param name="EVSEId">The EVSE.</param>
+        /// <param name="RemoteStartId">The id the CSMS gave the start, where it started it.</param>
+        private void SessionBegan(Byte     EVSEId,
+                                  UInt64?  RemoteStartId   = null)
         {
 
             if (!sessions.TryGetValue(EVSEId, out var session))
                 return;
 
-            TransactionBegan(EVSEId, session, BeginSigning(EVSEId, session));
+            TransactionBegan(EVSEId, session, BeginSigning(EVSEId, session), RemoteStartId);
 
         }
 

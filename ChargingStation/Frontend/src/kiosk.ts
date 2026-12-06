@@ -87,6 +87,11 @@ interface KioskEVSE {
     session:           { method: string; startedAt: string; provider: Provider | null } | null;
     /** Set while an OCPP ReserveNow is holding this outlet. */
     reservation:       { until: string; minutesLeft: number } | null;
+    /**
+     * Set while somebody pays for this outlet on the CSMS's payment page: it
+     * is theirs until then, and no code is shown for anybody else.
+     */
+    payment?:          { until: string } | null;
     /** What to say at this outlet, most important first. */
     messages:          DisplayMessage[];
     qrCode:            { url: string; expiresAt: string } | null;
@@ -114,6 +119,8 @@ interface Vocabulary {
     upTo:               (kW: number) => string;
     simulated:          string;
     scanToCharge:       string;
+    paying:             string;
+    payingNote:         string;
     tapACard:           string;
     holdYourCard:       string;
     card:               string;
@@ -156,6 +163,8 @@ const english: Vocabulary = {
     upTo:               kW => `up to ${kW} kW`,
     simulated:          'simulated',
     scanToCharge:       'Scan to charge',
+    paying:             'payment in progress',
+    payingNote:         'Somebody is paying for this charging point on their phone.',
     tapACard:           'Tap a card',
     holdYourCard:       'Hold your card here',
     card:               'Card',
@@ -200,6 +209,8 @@ const german: Vocabulary = {
     upTo:               kW => `bis zu ${kW} kW`,
     simulated:          'simuliert',
     scanToCharge:       'Zum Laden scannen',
+    paying:             'Zahlung läuft',
+    payingNote:         'Für diesen Ladepunkt wird gerade am Telefon bezahlt.',
     tapACard:           'Karte eingeben',
     holdYourCard:       'Karte hier auflegen',
     card:               'Karte',
@@ -884,13 +895,13 @@ function evseCard(EVSE: KioskEVSE) {
     // it, and this is the smallest something there is.
     return html`
         <div class="kiosk-evse-cell">
-        <section class="kiosk-evse ${offline ? 'unknown' : EVSE.status}">
+        <section class="kiosk-evse ${offline ? 'unknown' : EVSE.payment ? 'paying' : EVSE.status}">
 
         <div class="kiosk-evse-info">
 
             <div class="kiosk-evse-head">
                 <span class="kiosk-evse-label">${EVSE.label}</span>
-                <span class="kiosk-status">${offline ? words.notKnown : statusWord(EVSE.status)}</span>
+                <span class="kiosk-status">${offline ? words.notKnown : EVSE.payment ? words.paying : statusWord(EVSE.status)}</span>
             </div>
 
             ${EVSE.closing && !offline
@@ -910,6 +921,10 @@ function evseCard(EVSE: KioskEVSE) {
             </div>
 
             ${messageBand(EVSE.messages ?? [], 'evse')}
+
+            ${EVSE.payment && !EVSE.session && !offline
+                  ? html`<div class="kiosk-paying">${words.payingNote}</div>`
+                  : nothing}
 
             ${EVSE.reservation && !EVSE.session
                   ? html`

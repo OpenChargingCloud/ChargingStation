@@ -2027,6 +2027,10 @@ namespace cloud.charging.open.ChargingStation
             AttachUnlock (chargePoint, chargingStation);
             AttachReports(chargePoint, chargingStation);
 
+            // And the web payments a CSMS takes for this station's EVSEs - see
+            // ChargingStation.WebPayments.cs.
+            AttachWebPayments(chargingStation);
+
             // The name servers and the time servers, as WWCP_OCPP_Node shows
             // them to every node of either version.
             deviceModelBridge.Configure(chargingStation);

@@ -68,10 +68,11 @@ namespace cloud.charging.open.ChargingStation.Transactions
     /// <param name="Owner">The peer whose transaction it is, or null where this station had no back end then.</param>
     /// <param name="Peers">What was counted for each back end told of it, by peer.</param>
     /// <param name="StoppedAt">When it ended.</param>
-    /// <param name="StopReason">Why it ended: Local, Removed, ImmediateReset, PowerLoss.</param>
+    /// <param name="StopReason">Why it ended: Local, Removed, ImmediateReset, PowerLoss, Remote.</param>
     /// <param name="MeterStop_Wh">What the meter said when it ended, in Wh.</param>
     /// <param name="EndQueued">Whether its end was queued.</param>
     /// <param name="SignedSession">The session its meter signs, where it signs one: its document goes with the end.</param>
+    /// <param name="RemoteStartId">The id the CSMS gave the start, where a RequestStartTransaction started it: told back with it in OCPP 2.1.</param>
     public sealed record StationTransaction(String                                        Id,
                                             Byte                                          EVSE,
                                             Byte                                          Connector,
@@ -86,7 +87,8 @@ namespace cloud.charging.open.ChargingStation.Transactions
                                             String?                                       StopReason     = null,
                                             Decimal?                                      MeterStop_Wh   = null,
                                             Boolean                                       EndQueued      = false,
-                                            String?                                       SignedSession  = null)
+                                            String?                                       SignedSession  = null,
+                                            UInt64?                                       RemoteStartId  = null)
     {
 
         #region Properties
@@ -163,6 +165,7 @@ namespace cloud.charging.open.ChargingStation.Transactions
             Add("stopReason",    StopReason);
             Add("meterStop_Wh",  MeterStop_Wh);
             Add("signedSession", SignedSession);
+            Add("remoteStartId", RemoteStartId);
 
             if (EndQueued)
                 json["endQueued"] = true;
@@ -213,7 +216,8 @@ namespace cloud.charging.open.ChargingStation.Transactions
                        JSON["stopReason"]?.Value<String>(),
                        Amount(JSON["meterStop_Wh"]),
                        JSON["endQueued"]?.Type == JTokenType.Boolean && JSON["endQueued"]!.Value<Boolean>(),
-                       JSON["signedSession"]?.Value<String>()
+                       JSON["signedSession"]?.Value<String>(),
+                       JSON["remoteStartId"]?.Type == JTokenType.Integer ? JSON["remoteStartId"]!.Value<UInt64>() : null
                    );
 
         }
