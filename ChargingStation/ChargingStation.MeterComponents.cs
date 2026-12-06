@@ -106,7 +106,7 @@ namespace cloud.charging.open.ChargingStation
                        "State"          => meter is null
                                                ? "notRead"
                                                : MeterOf(EVSE)?.StatusJSON().Value<String>("state") ?? "notStarted",
-                       _                => MeterTLSValue(meter, Variable)
+                       _                => MeterConnectionValue(meter, Variable) ?? MeterTLSValue(meter, Variable)
                    };
 
         }
@@ -178,9 +178,16 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         private static String URLOf(MeterEndpoint Endpoint)
 
-            => Endpoint.Over is not null
-                   ? Regex.Replace(Endpoint.Over.ToString(), "^([A-Za-z][A-Za-z0-9+.-]*://[^/@:]*):[^/@]*@", "$1@")
+            => Endpoint.Over is org.GraphDefined.Vanaheimr.Hermod.HTTP.URL over
+                   ? ShownURL(over)
                    : $"mbaps://{Endpoint.Server}";
+
+        /// <summary>
+        /// A URL as it is shown: without a password somebody wrote into it.
+        /// </summary>
+        private static String ShownURL(org.GraphDefined.Vanaheimr.Hermod.HTTP.URL URL)
+
+            => Regex.Replace(URL.ToString(), "^([A-Za-z][A-Za-z0-9+.-]*://[^/@:]*):[^/@]*@", "$1@");
 
         /// <summary>
         /// The SunSpec role of the identity the meter of an EVSE is shown for
@@ -206,10 +213,12 @@ namespace cloud.charging.open.ChargingStation
         /// null for nowhere - or why they cannot be set.
         /// </summary>
         /// <param name="ConnectionPins">What the server of the wss:// connection the meter is read over is to be held to, where the request says so: the connection's, and not the meter's entry.</param>
+        /// <param name="ConnectionPlan">What the request makes of the connection the meter is read over - one it makes, where none goes to its URL (G8).</param>
         private Boolean TrySetMeterVariables(Byte                                         EVSE,
                                              IReadOnlyDictionary<String, String>           Values,
                                              out MeterConfiguration?                      Changed,
                                              out (String Connection, ServerPins? Pins)?   ConnectionPins,
+                                             out MeterConnectionPlan?                     ConnectionPlan,
                                              out String?                                  Error)
         {
 
@@ -218,7 +227,12 @@ namespace cloud.charging.open.ChargingStation
 
             Changed         = meter;
             ConnectionPins  = null;
+            ConnectionPlan  = null;
             Error           = null;
+
+            // What the pins of a connection made for the meter are, where the
+            // request makes one.
+            ServerPins? pinsOfANewConnection = null;
 
             #region Where it is read: URL and Unit
 
@@ -327,24 +341,51 @@ namespace cloud.charging.open.ChargingStation
                 if (over is org.GraphDefined.Vanaheimr.Hermod.HTTP.URL overURL)
                 {
 
+                    // None goes to its URL: the one the request makes is held
+                    // to them (G8).
                     connection = MeterConnectionOf(overURL);
 
-                    if (connection is null)
-                        return Fail($"No connection of the type 'EnergyMeter' to {URLOf(Changed.Endpoint)} is written down, whose server could be held to a certificate.", out Error);
-
-                    if (connection.IsKeyPinned)
+                    if (connection?.IsKeyPinned == true)
                         return Fail($"The connection '{connection.Description.FirstText()}' knows its server by the pin of its key, and asks no CA: there is no certificate to hold it to.", out Error);
 
                 }
 
-                if (!TryPinsAfter(connection is null ? Changed.Pins : connection.Pins, Values, where, out var pins, out Error))
+                if (!TryPinsAfter(over is null ? Changed.Pins : connection?.Pins, Values, where, out var pins, out Error))
                     return false;
 
-                if (connection is null)
+                if (over is null)
                     Changed = Changed with { Pins = pins };
+
+                else if (connection is null)
+                    pinsOfANewConnection = pins;
 
                 else
                     ConnectionPins = (connection.Id, pins);
+
+            }
+
+            #endregion
+
+            #region The connection it is read over: Login, Password, TOTPSecret, ClientIdentity, SSH... (G8)
+
+            var saysConnection = MeterConnectionVariables.Any(Values.ContainsKey);
+
+            if (Changed?.Endpoint.Over is not org.GraphDefined.Vanaheimr.Hermod.HTTP.URL readOver)
+            {
+                if (saysConnection && Changed is not null)
+                    return Fail($"The meter of EVSE {EVSE} is read over Modbus/TLS at {URLOf(Changed.Endpoint)}, and not over a connection of this station: " +
+                                $"{MeterConnectionVariables.First(Values.ContainsKey)} is of a connection.", out Error);
+            }
+
+            // Where the URL is set, a connection is made for it, or switched
+            // on; where what is set is of the connection, it is changed.
+            else if (Values.ContainsKey("URL") || saysConnection || pinsOfANewConnection is not null)
+            {
+
+                if (!TryPlanMeterConnection(EVSE, readOver, Values, out ConnectionPlan, out Error))
+                    return false;
+
+                ConnectionPlan = ConnectionPlan! with { Pins = pinsOfANewConnection };
 
             }
 
@@ -450,9 +491,10 @@ namespace cloud.charging.open.ChargingStation
             public IEnumerable<String> Meters                  => [.. Station.EVSEs.Select(evse => evse.Id.ToString(CultureInfo.InvariantCulture))];
 
             public IEnumerable<String> MeterVariables          => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", "ReadRole", "WriteRole", "State",
-                                                                    .. MeterPinVariables, .. MeterJudgementVariables ];
+                                                                    .. MeterPinVariables, .. MeterJudgementVariables,
+                                                                    .. MeterConnectionVariables, .. MeterConnectionStateVariables ];
 
-            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", .. MeterPinVariables ];
+            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", .. MeterPinVariables, .. MeterConnectionVariables ];
 
             public String? Value(String Variable)
                 => Station.MeterControllerValue(Variable);
@@ -483,7 +525,7 @@ namespace cloud.charging.open.ChargingStation
 
                 // Every meter of the request is checked before any is changed:
                 // a request either changes every meter it names, or none.
-                var changes  = new List<(Byte EVSE, MeterConfiguration? Changed, (String Connection, ServerPins? Pins)? ConnectionPins, Boolean OfTheEntry, Int32[] Indices)>();
+                var changes  = new List<(Byte EVSE, MeterConfiguration? Changed, (String Connection, ServerPins? Pins)? ConnectionPins, MeterConnectionPlan? ConnectionPlan, Boolean OfTheEntry, Int32[] Indices)>();
                 var refused  = false;
 
                 foreach (var group in Enumerable.Range(0, Entries.Count).GroupBy(index => (Entries[index].Component as OCPPv2_1.ModbusTLSClientController)?.Meter))
@@ -523,7 +565,7 @@ namespace cloud.charging.open.ChargingStation
                     if (values.Count < indices.Length)
                         continue;
 
-                    if (!Station.TrySetMeterVariables(evse, values, out var changed, out var connectionPins, out var error))
+                    if (!Station.TrySetMeterVariables(evse, values, out var changed, out var connectionPins, out var connectionPlan, out var error))
                     {
                         foreach (var index in indices)
                             Result(index, OCPPv2_1.SetVariableStatus.Rejected, "InvalidValue", error);
@@ -531,33 +573,44 @@ namespace cloud.charging.open.ChargingStation
                         continue;
                     }
 
-                    // The meter's entry is written unless all that changed are
-                    // the pins of the connection it is read over.
+                    // The meter's entry is written unless all that changed is
+                    // of the connection it is read over: its pins, and how it
+                    // signs in there.
                     changes.Add((evse,
                                  changed,
                                  connectionPins,
-                                 connectionPins is null || values.Keys.Any(name => !MeterPinVariables.Contains(name, StringComparer.OrdinalIgnoreCase)),
+                                 connectionPlan,
+                                 values.Keys.Any(name => !MeterPinVariables.       Contains(name, StringComparer.OrdinalIgnoreCase) &&
+                                                         !MeterConnectionVariables.Contains(name, StringComparer.OrdinalIgnoreCase)) ||
+                                 (MeterPinVariables.Any(values.ContainsKey) && changed?.Endpoint.Over is null),
                                  indices));
 
                 }
 
                 if (!refused)
                 {
-                    foreach (var (evse, changed, connectionPins, ofTheEntry, indices) in changes)
+
+                    var origin        = protocols.WWCP.Node.ChangeOrigin.OCPP("CSMS");
+                    var readOverThen  = Station.URLsTheMetersAreReadOver();
+
+                    foreach (var (evse, changed, connectionPins, connectionPlan, ofTheEntry, indices) in changes)
                     {
 
                         var success   = true;
                         var notSaved  = false;
                         String? error = null;
 
-                        if (connectionPins is { } held)
-                            success = Station.Connections.TrySetPins(held.Connection, held.Pins, out error, out notSaved, protocols.WWCP.Node.ChangeOrigin.OCPP("CSMS"));
+                        if (connectionPlan is not null)
+                            success = Station.TryMakeMeterConnection(connectionPlan, origin, out error, out notSaved);
+
+                        if (success && connectionPins is { } held)
+                            success = Station.Connections.TrySetPins(held.Connection, held.Pins, out error, out notSaved, origin);
 
                         if (success && ofTheEntry)
                             (success, error, notSaved) = await Station.UpdateMeterConfiguration(
                                                                    changed?.ToJSON() ?? new JObject(new JProperty("evse", evse)),
                                                                    CancellationToken,
-                                                                   protocols.WWCP.Node.ChangeOrigin.OCPP("CSMS")
+                                                                   origin
                                                                );
 
                         foreach (var index in indices)
@@ -567,6 +620,11 @@ namespace cloud.charging.open.ChargingStation
                                 Result(index, OCPPv2_1.SetVariableStatus.Rejected, notSaved ? "InternalError" : "InvalidValue", error);
 
                     }
+
+                    // A connection no meter is read over any more is switched
+                    // off, and kept (G8).
+                    Station.SwitchOffWhatNoMeterIsReadOver(readOverThen, origin);
+
                 }
 
                 for (var index = 0; index < Entries.Count; index++)
