@@ -32,6 +32,8 @@ import { requestTabId }        from '@node/certificateRequests';
 import { signerRolesPage }     from './pages/signerRoles';
 import { calibrationPage }     from './pages/calibration';
 import { evseStatusPage }      from './pages/evseStatus';
+import { ticketsPage }         from './pages/tickets';
+import { operatorPage }        from './pages/operator';
 
 // The station port, its WebSocket logins and the chains it accepts are the
 // pages every node that serves OCPP has: here whoever may read or change the
@@ -43,8 +45,8 @@ setStationsResource('connections');
 // vehicle below the cable, what it may draw, the screen on its front, its
 // EVSEs, their meters and its card readers, what it tells its back ends it is,
 // a tool commissioning it over SSH, the back ends it connects to and what it proves
-// itself with, and what it is
-// calibrated under - and, outside the
+// itself with, what it is calibrated under,
+// the charging tickets it starts on by itself and who runs it - and, outside the
 // configuration, how each of its EVSEs stands right now. The keys it makes
 // for itself have no page: they are who the station is, and are made, wait
 // for their certificate and are identities on the Client identities page - the
@@ -122,6 +124,8 @@ startNode({
         '/configuration/client-keys':     movedTo('/configuration/client-identities', 'Client identities'),
         '/configuration/signer-roles':    signerRolesPage,
         '/configuration/calibration':     calibrationPage,
+        '/configuration/tickets':         ticketsPage,
+        '/configuration/operator':        operatorPage,
         '/evses':                         evseStatusPage
     }
 

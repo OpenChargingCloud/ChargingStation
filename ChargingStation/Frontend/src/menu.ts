@@ -42,7 +42,11 @@ export const stationMenu: MenuEntry[] = [
         // What the web interface shows over HTTPS, where the "web"
         // section says "tls": { "certificate": "store" }, or --https.
         nodeMenu.serverIdentities,
-        { path: '/configuration/calibration',     label: 'Calibration',      icon: 'fa-scale-balanced',  permission: [ 'calibration:read' ]  }
+        { path: '/configuration/calibration',     label: 'Calibration',      icon: 'fa-scale-balanced',  permission: [ 'calibration:read' ]  },
+        // The charging tickets it starts on by itself, offline.
+        { path: '/configuration/tickets',         label: 'Tickets',          icon: 'fa-ticket',          permission: [ 'tickets:read' ]      },
+        // Who runs it: its name, the display's language, its party id and country.
+        { path: '/configuration/operator',        label: 'Operator',         icon: 'fa-building',        permission: [ 'operator:read' ]     }
     ]),
     // What is going on, apart from how the station is set up: the support,
     // who may see nothing else, sees it too.

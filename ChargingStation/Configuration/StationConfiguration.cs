@@ -68,6 +68,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// <param name="Commissioning">Whether a tool may speak OCPP to this station over its SSH server.</param>
     /// <param name="OCPPServer">Whether a CSMS or a local controller may connect to this station, and on which ports.</param>
     /// <param name="MeterValues">What the owner of a transaction is told of the meter while the transaction runs.</param>
+    /// <param name="Tickets">What the operator takes of an EMSP's charging tickets at the most, when this station starts a charge on one by itself.</param>
     public sealed record StationConfiguration(PowerConfiguration?                      Power          = null,
                                               IReadOnlyList<EVSEConfig>?               EVSEs          = null,
                                               IReadOnlyList<CalibrationCertificate>?   Calibration    = null,
@@ -80,7 +81,8 @@ namespace cloud.charging.open.ChargingStation.Configuration
                                               NameplateConfiguration?                  Nameplate      = null,
                                               CommissioningConfiguration?              Commissioning  = null,
                                               WebSocketServerConfiguration?                 OCPPServer     = null,
-                                              MeterValuesConfiguration?                MeterValues    = null)
+                                              MeterValuesConfiguration?                MeterValues    = null,
+                                              TicketsConfiguration?                    Tickets        = null)
     {
 
         #region Data
@@ -110,7 +112,8 @@ namespace cloud.charging.open.ChargingStation.Configuration
         public Boolean IsEmpty
             => Power is null && EVSEs is null && Calibration is null && RFID is null &&
                Operator is null && WebPayments is null && Display is null && V2G is null && Meters is null &&
-               Nameplate is null && Commissioning is null && OCPPServer is null && MeterValues is null;
+               Nameplate is null && Commissioning is null && OCPPServer is null && MeterValues is null &&
+               Tickets is null;
 
         #endregion
 
@@ -329,6 +332,26 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
+            #region Tickets
+
+            TicketsConfiguration? tickets = null;
+
+            if (JSON[TicketsConfiguration.SectionName] is JToken ticketsToken && ticketsToken.Type != JTokenType.Null)
+            {
+
+                if (ticketsToken is not JObject ticketsJSON)
+                {
+                    Error = $"'{TicketsConfiguration.SectionName}' must be a JSON object.";
+                    return false;
+                }
+
+                if (!TicketsConfiguration.TryParse(ticketsJSON, out tickets, out Error))
+                    return false;
+
+            }
+
+            #endregion
+
             #region Nameplate
 
             NameplateConfiguration? nameplate = null;
@@ -389,7 +412,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
-            Configuration = new StationConfiguration(power, evses, calibration, rfid, stationOperator, webPayments, display, v2g, meters, nameplate, commissioning, ocppServer, meterValues);
+            Configuration = new StationConfiguration(power, evses, calibration, rfid, stationOperator, webPayments, display, v2g, meters, nameplate, commissioning, ocppServer, meterValues, tickets);
             return true;
 
         }
@@ -446,6 +469,9 @@ namespace cloud.charging.open.ChargingStation.Configuration
             if (MeterValues is not null)
                 json.Add(MeterValuesConfiguration.SectionName,  MeterValues.ToJSON());
 
+            if (Tickets is not null)
+                json.Add(TicketsConfiguration.SectionName,      Tickets.ToJSON());
+
             return json;
 
         }
@@ -471,7 +497,8 @@ namespace cloud.charging.open.ChargingStation.Configuration
                              Nameplate    is not null ? Nameplate.ToString()                      : null,
                              Commissioning is not null ? Commissioning.ToString()                 : null,
                              OCPPServer    is not null ? OCPPServer.ToString()                    : null,
-                             MeterValues   is not null ? MeterValues.ToString()                   : null
+                             MeterValues   is not null ? MeterValues.ToString()                   : null,
+                             Tickets       is not null ? Tickets.ToString()                       : null
                          }.Where(section => section is not null));
 
         #endregion

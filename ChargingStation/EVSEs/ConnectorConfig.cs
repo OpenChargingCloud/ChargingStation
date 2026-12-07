@@ -64,6 +64,80 @@ namespace cloud.charging.open.ChargingStation.EVSEs
         /// </summary>
         public const Int32  MaxConnectors = 8;
 
+        /// <summary>
+        /// The OCPI power type of "DC".
+        /// </summary>
+        public const String  DC           = "DC";
+
+        /// <summary>
+        /// The OCPI power type of alternating current on one phase.
+        /// </summary>
+        public const String  AC1Phase     = "AC_1_PHASE";
+
+        /// <summary>
+        /// The OCPI power type of alternating current on three phases.
+        /// </summary>
+        public const String  AC3Phases    = "AC_3_PHASE";
+
+        /// <summary>
+        /// The most a connector of a type that is AC or DC may be configured
+        /// for and still be taken as AC: what a cable on one phase carries at
+        /// the very most.
+        /// </summary>
+        public const Decimal  MaxAC_kW    = 22;
+
+        /// <summary>
+        /// The OCPI power type of each connector type OCPP 2.1 names, where
+        /// the type alone says it.
+        /// </summary>
+        /// <remarks>
+        /// What a charging ticket that charges with AC or DC alone is held to
+        /// (white paper "Charging Tickets", section 4). The cabled plugs of
+        /// fast charging are DC; a Type 2 or Type 3 plug or socket, and an
+        /// IEC 60309 socket or another one of three phases, AC on three
+        /// phases - as a station has them wired -; Type 1 and the sockets of a
+        /// household, AC on one phase. A Tesla plug and NACS carry either and
+        /// are told apart by what the cable may deliver; the wireless ones,
+        /// "Undetermined" and "Unknown" say nothing, and a connector of a type
+        /// OCPP 2.1 does not name is of no known power type either.
+        /// </remarks>
+        private static readonly IReadOnlyDictionary<String, String> PowerTypes = new Dictionary<String, String>(StringComparer.Ordinal) {
+
+            [OCPPv2_1.ConnectorType.cCCS1.          ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cCCS2.          ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cChaoJi.        ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cG105.          ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cGBT_DC.        ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cMCS.           ToString()] = DC,
+            [OCPPv2_1.ConnectorType.cUltraChaoJi.   ToString()] = DC,
+            [OCPPv2_1.ConnectorType.Pan.            ToString()] = DC,
+
+            [OCPPv2_1.ConnectorType.cType2.         ToString()] = AC3Phases,
+            [OCPPv2_1.ConnectorType.sType2.         ToString()] = AC3Phases,
+            [OCPPv2_1.ConnectorType.sType3.         ToString()] = AC3Phases,
+            [OCPPv2_1.ConnectorType.s309_3P_16A.    ToString()] = AC3Phases,
+            [OCPPv2_1.ConnectorType.s309_3P_32A.    ToString()] = AC3Phases,
+            [OCPPv2_1.ConnectorType.Other3Ph.       ToString()] = AC3Phases,
+
+            [OCPPv2_1.ConnectorType.cType1.         ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.s309_1P_16A.    ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.s309_1P_32A.    ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.sBS1361.        ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.sCEE_7_7.       ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.Other1PhMax16A. ToString()] = AC1Phase,
+            [OCPPv2_1.ConnectorType.Other1PhOver16A.ToString()] = AC1Phase
+
+        };
+
+        /// <summary>
+        /// The connector types that carry AC or DC: DC where the cable may
+        /// deliver more than <see cref="MaxAC_kW"/>, AC on one phase otherwise.
+        /// </summary>
+        private static readonly IReadOnlySet<String> EitherACOrDC = new HashSet<String>(StringComparer.Ordinal) {
+            OCPPv2_1.ConnectorType.cTesla.ToString(),
+            OCPPv2_1.ConnectorType.cNACS. ToString()
+        };
+
         #endregion
 
         #region Properties
@@ -79,6 +153,18 @@ namespace cloud.charging.open.ChargingStation.EVSEs
         /// </summary>
         public Boolean IsKnownType
             => EVSEConfig.KnownConnectorTypes.Contains(Type, StringComparer.Ordinal);
+
+        /// <summary>
+        /// Its OCPI power type - "DC", "AC_3_PHASE" or "AC_1_PHASE" -, or null
+        /// where its type does not say it.
+        /// </summary>
+        public String? PowerType
+
+            => PowerTypes.TryGetValue(Type, out var powerType)
+                   ? powerType
+                   : EitherACOrDC.Contains(Type)
+                         ? MaxPower_kW > MaxAC_kW ? DC : AC1Phase
+                         : null;
 
         #endregion
 

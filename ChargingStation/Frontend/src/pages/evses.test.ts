@@ -58,7 +58,8 @@ function anEVSE(id: number): EVSE {
         operative:          true,
         physicalReference:  String.fromCharCode(64 + id),
         meterType:          null,
-        meterSerialNumber:  null
+        meterSerialNumber:  null,
+        evseId:             null
     };
 }
 
@@ -198,6 +199,21 @@ describe('the EVSEs page', () => {
         await until(() => saved(root) && held.evses[0].meterType === 'Eastron', 'the list was not saved');
 
         assert.equal(anotherOf(root, 1).value, 'cChaoJi', 'what was typed went');
+
+    });
+
+    it('sends the id of an EVSE in the roaming networks, and an emptied one as none', async () => {
+
+        const root = await opened();
+
+        type(fieldOf(root, 0, 'evseId'), 'DE*GEF*E2*1');
+        type(fieldOf(root, 1, 'evseId'), '');
+
+        root.querySelector<HTMLButtonElement>('#save')!.click();
+        await until(() => saved(root) && held.evses[0].evseId !== null, 'the list was not saved');
+
+        assert.deepEqual(held.evses.map(evse => evse.evseId), [ 'DE*GEF*E2*1', null ]);
+        assert.equal(fieldOf(root, 0, 'evseId').value, 'DE*GEF*E2*1', 'the field does not say what the station took');
 
     });
 

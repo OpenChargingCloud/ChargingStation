@@ -182,12 +182,13 @@ namespace cloud.charging.open.ChargingStation.CommandLine
         private static String Method(AuthorizationMethod Method)
 
             => Method switch {
-                   AuthorizationMethod.PnC       => "Plug & Charge",
-                   AuthorizationMethod.RFID      => "RFID",
-                   AuthorizationMethod.AdHoc     => "ad hoc payment",
-                   AuthorizationMethod.Remote    => "started by the CSMS",
-                   AuthorizationMethod.LocalApp  => "local app",
-                   _                             => Method.ToString()
+                   AuthorizationMethod.PnC             => "Plug & Charge",
+                   AuthorizationMethod.RFID            => "RFID",
+                   AuthorizationMethod.AdHoc           => "ad hoc payment",
+                   AuthorizationMethod.Remote          => "started by the CSMS",
+                   AuthorizationMethod.LocalApp        => "local app",
+                   AuthorizationMethod.ChargingTicket  => "charging ticket",
+                   _                                   => Method.ToString()
                };
 
         #endregion

@@ -36,6 +36,7 @@ using cloud.charging.open.ChargingStation.EVSEs;
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Meters;
 using cloud.charging.open.ChargingStation.Transactions;
+using cloud.charging.open.ChargingStation.Tickets;
 using cloud.charging.open.ChargingStation.RFID;
 using cloud.charging.open.ChargingStation.ISO15118;
 using cloud.charging.open.protocols.OCPP.Node;
@@ -564,6 +565,17 @@ namespace cloud.charging.open.ChargingStation
                                       unreadable => this.Log.Warning(unreadable, "ocpp", "transactions")
                                   );
 
+            // What it holds of the EMSPs' charging tickets, beside the
+            // configuration - see ChargingStation.Tickets.cs.
+            this.Tickets        = new TicketStore(
+                                      System.IO.Path.Combine(
+                                          System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.ConfigFile.Path)) ?? ".",
+                                          TicketStore.DefaultFileName
+                                      ),
+                                      this.TimeProvider,
+                                      unreadable => this.Log.Warning(unreadable, "tickets")
+                                  );
+
             this.SignedSessions = new SignedSessionStore(
                                       System.IO.Path.Combine(
                                           System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.ConfigFile.Path)) ?? ".",
@@ -728,6 +740,10 @@ namespace cloud.charging.open.ChargingStation
             // ChargingStation.MeterValues.cs.
             this.MeterValuesInterval_s  = configuration.MeterValues?.Interval_s ?? 0;
             this.MeterValuesMeasurands  = configuration.MeterValues?.Measurands ?? MeterValuesConfiguration.DefaultMeasurands;
+
+            // What the operator takes of an EMSP's charging tickets at the
+            // most - see ChargingStation.Tickets.cs.
+            this.TicketsConfiguration   = configuration.Tickets ?? new TicketsConfiguration();
 
             if (Display.DimsAtNight)
                 this.Log.Info($"The display is {Display}.", "kiosk", "config");
@@ -1087,6 +1103,8 @@ namespace cloud.charging.open.ChargingStation
             }
 
             StopWatchingTheEVSEs();
+
+            StopWatchingTicketLimits();
 
             await Take("ending commissioning over SSH", () => {
                 StopCommissioning("the station is stopping");

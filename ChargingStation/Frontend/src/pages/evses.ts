@@ -107,6 +107,7 @@ export const evsesPage: Page = {
                     const other = saved[index];
 
                     return evse.id                !== other.id                ||
+                           evse.evseId            !== other.evseId            ||
                            evse.physicalReference !== other.physicalReference ||
                            evse.meterType         !== other.meterType         ||
                            evse.meterSerialNumber !== other.meterSerialNumber ||
@@ -305,6 +306,18 @@ export const evsesPage: Page = {
                                            @input=${(event: Event) => typed(() => { evse.physicalReference = orNull(valueOf(event)); })} />
                                 </label>
 
+                                <label>EVSE ID
+                                    <input type="text" data-field="evseId" data-index="${index}" maxlength="48"
+                                           value="${evse.evseId ?? ''}" placeholder="optional, e.g. DE*GEF*E2*1"
+                                           ?disabled=${!mayChangeHardware}
+                                           @input=${(event: Event) => typed(() => { evse.evseId = orNull(valueOf(event)); })} />
+                                    <span class="hint">
+                                        Its id in the roaming networks: what a charging ticket names it by. Without one,
+                                        no charge is started on a ticket at it by the station itself - see
+                                        <a href="${toURL('/configuration/tickets')}">Tickets</a>.
+                                    </span>
+                                </label>
+
                                 <label class="checkbox">
                                     <input type="checkbox" data-field="operative" data-index="${index}"
                                            ?checked=${evse.operative} ?disabled=${!mayChangeAvailability}
@@ -457,7 +470,8 @@ export const evsesPage: Page = {
                 operative:          true,
                 physicalReference:  String.fromCharCode(65 + draft.length),
                 meterType:          null,
-                meterSerialNumber:  null
+                meterSerialNumber:  null,
+                evseId:             null
             });
 
             touched();

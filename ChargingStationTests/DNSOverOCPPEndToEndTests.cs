@@ -80,6 +80,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         private OCPPv1_6.TestCentralSystemNode?      centralSystem;
         private OCPPWebSocketServer?                 server;
         private SshCSMS?                             sshCSMS;
+        private DNSServer?                           nameServer;
         private String                               connection    = "";
 
         /// <summary>
@@ -156,6 +157,9 @@ namespace cloud.charging.open.ChargingStation.Tests
             if (sshCSMS is not null)
                 await sshCSMS.DisposeAsync();
 
+            if (nameServer is not null)
+                await nameServer.Stop();
+
             if (resolver is not null)
                 await resolver.DisposeAsync();
 
@@ -163,6 +167,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             leaf?.Dispose();
 
             sshCSMS        = null;
+            nameServer     = null;
             ca             = null;
             leaf           = null;
 
@@ -330,7 +335,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// </summary>
         private async Task AStation(String   Version,
                                     String?  DNS    = null,
-                                    Boolean  Boot   = true)
+                                    Boolean  Boot   = true,
+                                    String   Host   = "127.0.0.1")
         {
 
             station = TestStations.New(Path.Combine(directory, "station"), TestStations.Offline, WithDisplay: false);
@@ -342,7 +348,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                         CertificateKind.TLSRoot, null, "The operator's CA", null, out _, out error),
                             Is.True, error);
 
-            Assert.That(station.Connections.TryAddConnection(I18NString.Create($"The CSMS, OCPP {Version}"), URL.Parse($"{(overTLS ? "wss" : "ws")}://127.0.0.1:{server!.IPPort}/cs001"), "CSMS", true, null, null,
+            Assert.That(station.Connections.TryAddConnection(I18NString.Create($"The CSMS, OCPP {Version}"), URL.Parse($"{(overTLS ? "wss" : "ws")}://{Host}:{server!.IPPort}/cs001"), "CSMS", true, null, null,
                                                              out var id, out error, OCPPVersion: Version),
                         Is.True, error);
 
@@ -362,6 +368,97 @@ namespace cloud.charging.open.ChargingStation.Tests
                                            (!Boot || started.RegistrationJSON()[Version]?["state"]?.Value<String>() == "Accepted")),
                         Is.True,
                         $"the station did not get connected{(Boot ? " and accepted" : "")}: {started.OutboundConnections[connection]}, {started.RegistrationJSON()}");
+
+        }
+
+        #endregion
+
+        #region (private) ANameServer(params Records)
+
+        /// <summary>
+        /// A name server of its own beside the CSMS, over TCP on 127.0.0.1,
+        /// authoritative for "station.internal" - the zone of the resolver of
+        /// the CSMS - with records of its own; its port.
+        /// </summary>
+        private async Task<IPPort> ANameServer(params String[] Records)
+        {
+
+            var origin  = DomainName.Parse("station.internal.");
+            var zone    = new InMemoryDNSZone().
+                              AddZoneFileString("station.internal. 300 IN SOA ns.station.internal. hostmaster.station.internal. 1 3600 600 86400 300", Origin: origin);
+
+            foreach (var record in Records)
+                zone.AddZoneFileString(record, Origin: origin);
+
+            nameServer  = new DNSServer(
+                              new AuthoritativeDNSRequestHandler(zone),
+                              new DNSServerOptions {
+                                  EnableUDPUnicast    = false,
+                                  EnableUDPMulticast  = false,
+                                  EnableTCPUnicast    = true,
+                                  TCPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0))
+                              }
+                          );
+
+            await nameServer.Start();
+
+            return nameServer.ActiveTCPUnicastSocket!.Value.Port;
+
+        }
+
+        #endregion
+
+        #region (private) SetVariablesOfTheCSMS(params Entries)
+
+        /// <summary>
+        /// SetVariables of the DNS controllers, sent by the CSMS to the station
+        /// over their connection, all of it or nothing (ACID): (null, variable,
+        /// value) for DNSClientCtrlr, (id, ...) for a DNSServerCtrlr.
+        /// </summary>
+        private async Task<OCPPv2_1.SetVariableResult[]> SetVariablesOfTheCSMS(params (String? Server, String Variable, String Value)[] Entries)
+        {
+
+            var response = await csms!.OCPP.OUT.SetVariables(
+                                     new OCPPv2_1.CSMS.SetVariablesRequest(
+                                         Destination:           SourceRouting.To(NetworkingNode_Id.Parse("cs001")),
+                                         VariableData:          [.. Entries.Select(entry => new OCPPv2_1.SetVariableData(
+                                                                                                Component:       new OCPPv2_1.Component(Name:     entry.Server is null
+                                                                                                                                                      ? protocols.OCPP.Node.DNSDeviceModel.ClientComponent
+                                                                                                                                                      : protocols.OCPP.Node.DNSDeviceModel.ServerComponent,
+                                                                                                                                        Instance: entry.Server),
+                                                                                                Variable:        new OCPPv2_1.Variable(Name: entry.Variable),
+                                                                                                AttributeValue:  entry.Value
+                                                                                            ))],
+                                         DataConsistencyModel:  OCPPv2_1.DataConsistencyModel.ACID
+                                     )
+                                 );
+
+            Assert.That(response.Result.ResultCode, Is.EqualTo(ResultCode.OK), response.Result.ToString());
+
+            return [.. response.SetVariableResults];
+
+        }
+
+        private static String Said(IEnumerable<OCPPv2_1.SetVariableResult> Results)
+
+            => String.Join(" | ", Results.Select(result => $"{result.Component.Instance}.{result.Variable.Name}: {result.AttributeStatus} {result.AttributeStatusInfo?.ReasonCode} {result.AttributeStatusInfo?.AdditionalInfo}"));
+
+        #endregion
+
+        #region (private) TheCSMSGoesAway()
+
+        /// <summary>
+        /// The CSMS stops taking connections, and the station's connection to
+        /// it is down.
+        /// </summary>
+        private async Task TheCSMSGoesAway()
+        {
+
+            await server!.Shutdown();
+
+            Assert.That(await Within(() => !station!.OutboundConnections[connection].StartsWith("Connected", StringComparison.Ordinal)),
+                        Is.True,
+                        $"the connection is still up: {station!.OutboundConnections[connection]}");
 
         }
 
@@ -629,6 +726,191 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.Multiple(() => {
                 Assert.That(Values(answer),  Is.Empty, answer.ToString());
                 Assert.That(Requests(),      Is.Empty, "the station asked before its CSMS accepted it");
+            });
+
+        }
+
+        #endregion
+
+
+        #region T10_ANameServerOverItsOwnConnectionAloneIsCSMSUnreachable()
+
+        /// <summary>
+        /// T10: the station is connected to its CSMS by name, which its name
+        /// server resolves - and which the resolver of the CSMS would answer
+        /// as well, over the connection made by that name. A change from the CSMS after which the only name
+        /// server would be one over that very connection is Rejected,
+        /// CSMSUnreachable: after the next reconnect there would be no
+        /// connection to resolve the name over. With the other name server
+        /// beside it, the same change is taken. And a dry run with the server
+        /// over OCPP alone - made outside a request of the CSMS, so that the
+        /// connection can answer it - resolves another name of the zone over
+        /// the connection, but not the name the connection is made by.
+        /// </summary>
+        [Test]
+        public async Task T10_ANameServerOverItsOwnConnectionAloneIsCSMSUnreachable()
+        {
+
+            var port = await ANameServer("csms.station.internal. 300 IN A 127.0.0.1");
+
+            CSMS21();
+            await AStation("2.1",
+                           DNS:   $$"""{ "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ], "maxRetries": 0 }""",
+                           Host:  "csms.station.internal");
+
+            var cutOff  = await SetVariablesOfTheCSMS((null,   "Servers",    "csms"),
+                                                      ("csms", "Address",    connection),
+                                                      ("csms", "Transport",  "OCPP"));
+
+            var servers = station!.DNSConfigurationJSON()["servers"]?.ToString() ?? "";
+
+            var beside  = await SetVariablesOfTheCSMS((null,   "Servers",    "plain,csms"),
+                                                      ("csms", "Address",    connection),
+                                                      ("csms", "Transport",  "OCPP"));
+
+            var dryRun  = await station.ResolveWithAsync(JObject.Parse($$"""{ "servers": [ { "id": "csms", "transport": "OCPP", "ocpp": { "connection": "{{connection}}" } } ] }"""),
+                                                         [ "csms.station.internal", "lc1.station.internal" ],
+                                                         TimeSpan.FromSeconds(10));
+
+            Assert.Multiple(() => {
+
+                Assert.That(cutOff.Select(result => result.AttributeStatus),                      Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Rejected), Said(cutOff));
+                Assert.That(cutOff.Select(result => result.AttributeStatusInfo?.ReasonCode),      Is.All.EqualTo("CSMSUnreachable"));
+                Assert.That(cutOff[0].AttributeStatusInfo?.AdditionalInfo,                         Does.Contain("'csms.station.internal' would not resolve"));
+                Assert.That(servers,                                                               Does.Not.Contain("\"OCPP\""), "the server over OCPP was stored although it was refused");
+
+                Assert.That(beside.Select(result => result.AttributeStatus),                      Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Accepted), Said(beside));
+                Assert.That(station.DNSConfigurationJSON()["servers"]?.Select(server => server["id"]?.Value<String>()), Is.EqualTo(new[] { "plain", "csms" }));
+                Assert.That(station.DNSConfigurationJSON()["servers"]?[1]?["transport"]?.Value<String>(),               Is.EqualTo("OCPP"));
+
+                Assert.That(dryRun.Resolves("lc1.station.internal"),                               Is.True,  "the server over OCPP did not resolve another name over the connection");
+                Assert.That(dryRun.Resolves("csms.station.internal"),                              Is.False, "the name of the connection resolved over that connection");
+
+            });
+
+        }
+
+        #endregion
+
+        #region ADryRunDuringARequestOfTheCSMSDoesNotAskOverItsConnection()
+
+        /// <summary>
+        /// Section 7.2: while the station answers a SetVariables of its CSMS,
+        /// it reads nothing more from that connection until it has answered. So
+        /// the dry run of the change does not ask a name server over that
+        /// connection - which would only be waited for until the time of the
+        /// dry run is up, ten seconds -, and the change is answered at once.
+        /// </summary>
+        /// <remarks>
+        /// The station keeps resolving the names of all its connections, and
+        /// its second one - never dialled - is made by a name that only the
+        /// resolver of the CSMS knows. Once connected by name, the station has
+        /// the name server over OCPP alone, which that name would be asked of.
+        /// </remarks>
+        [Test]
+        public async Task ADryRunDuringARequestOfTheCSMSDoesNotAskOverItsConnection()
+        {
+
+            var port = await ANameServer("csms.station.internal. 300 IN A 127.0.0.1");
+
+            CSMS21();
+            await AStation("2.1",
+                           DNS:   $$"""{ "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ], "maxRetries": 0 }""",
+                           Host:  "csms.station.internal");
+
+            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("A local controller, not dialled"), URL.Parse("ws://lc1.station.internal:1/cs001"), "CSMS", false, null, null,
+                                                              out _, out var error, OCPPVersion: "2.1"),
+                        Is.True, error);
+
+            Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                              { "servers": [ { "id": "csms", "transport": "OCPP", "ocpp": { "connection": "{{connection}}", "timeoutSeconds": 5 } } ],
+                                                                "maxRetries": 0 }
+                                                              """), out error),
+                        Is.True, error);
+
+            var asked    = Requests().Length;
+            var watch    = Stopwatch.StartNew();
+
+            var changed  = await SetVariablesOfTheCSMS((null, "MaxRetries", "1"));
+
+            watch.Stop();
+
+            Assert.Multiple(() => {
+                Assert.That(changed.Select(result => result.AttributeStatus),  Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Accepted), Said(changed));
+                Assert.That(watch.Elapsed,                                      Is.LessThan(TimeSpan.FromSeconds(5)),               "the dry run waited for the connection of the request");
+                Assert.That(Requests().Length,                                  Is.EqualTo(asked),                                  "the dry run asked over the connection of the request");
+            });
+
+        }
+
+        #endregion
+
+        #region T13_WhileTheConnectionIsDownTheCacheAnswers_StaleAnswersIncluded()
+
+        /// <summary>
+        /// T13: while the connection is down, the station answers from its
+        /// cache - an answer whose time to live is over included - and asks
+        /// nobody over the connection.
+        /// </summary>
+        [Test]
+        public async Task T13_WhileTheConnectionIsDownTheCacheAnswers_StaleAnswersIncluded()
+        {
+
+            Assert.That(resolver!.TryUpdateDNSConfiguration(JObject.Parse("""{ "ocppResolver": { "enabled": true, "zone": { "name": "station.internal", "records": [ "brief 1 IN A 10.10.0.9" ] } } }"""), out var error), Is.True, error);
+
+            CSMS21();
+            await AStation("2.1");
+
+            var fresh   = await station!.ResolveAsync("brief.station.internal", [ DNSResourceRecordTypes.A ]);
+            var asked   = Requests().Length;
+
+            await TheCSMSGoesAway();
+
+            // The time to live of one second is over.
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            var stale   = await station.ResolveAsync("brief.station.internal", [ DNSResourceRecordTypes.A ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Values(fresh),       Is.EqualTo(new[] { "10.10.0.9" }), fresh.ToString());
+                Assert.That(asked,               Is.GreaterThan(0),                 "the CSMS was not asked while the connection was up");
+                Assert.That(Values(stale),       Is.EqualTo(new[] { "10.10.0.9" }), "no stale answer while the connection is down: " + stale);
+                Assert.That(Requests().Length,   Is.EqualTo(asked),                 "the CSMS was asked while the connection was down");
+            });
+
+        }
+
+        #endregion
+
+        #region T13_WhileTheConnectionIsDownTheOtherNameServersAreAsked()
+
+        /// <summary>
+        /// T13: while the connection is down, a name the cache does not have is
+        /// asked of the station's other name servers.
+        /// </summary>
+        [Test]
+        public async Task T13_WhileTheConnectionIsDownTheOtherNameServersAreAsked()
+        {
+
+            var port = await ANameServer("elsewhere.station.internal. 300 IN A 10.10.0.7");
+
+            CSMS21();
+            await AStation("2.1");
+
+            Assert.That(station!.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                               { "servers": [ { "id": "csms",  "transport": "OCPP", "ocpp": { "connection": "{{connection}}", "timeoutSeconds": 5 } },
+                                                                              { "id": "plain", "address": "127.0.0.1", "port": {{port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ],
+                                                                 "queryTimeoutSeconds": 6, "maxRetries": 0 }
+                                                               """), out var error),
+                        Is.True, error);
+
+            await TheCSMSGoesAway();
+
+            var answer = await station.ResolveAsync("elsewhere.station.internal", [ DNSResourceRecordTypes.A ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Values(answer),   Is.EqualTo(new[] { "10.10.0.7" }), answer.ToString());
+                Assert.That(Requests(),       Is.Empty,                          "the CSMS was asked while the connection was down");
             });
 
         }

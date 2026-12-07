@@ -73,7 +73,19 @@ namespace cloud.charging.open.ChargingStation
         /// Stopped by the back end: a RequestStopTransaction - somebody who
         /// paid on the CSMS's page and stopped there, an app, the hotline.
         /// </summary>
-        Remote
+        Remote,
+
+        /// <summary>
+        /// It took the most energy it was held to: the kWh of the charging
+        /// ticket it was started on.
+        /// </summary>
+        EnergyLimitReached,
+
+        /// <summary>
+        /// It ran the longest time it was held to: the minutes of the charging
+        /// ticket it was started on.
+        /// </summary>
+        TimeLimitReached
 
     }
 
@@ -156,17 +168,21 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
-        #region (private) TransactionBegan(EVSEId, Session, SignedSession, RemoteStartId)
+        #region (private) TransactionBegan(EVSEId, Session, SignedSession, RemoteStartId, Ticket, Offline)
 
         /// <summary>
         /// A session began: it is a transaction, owned by the primary back end
         /// of OCPP, and that one is told.
         /// </summary>
         /// <param name="RemoteStartId">The id the CSMS gave the start, where it started it.</param>
-        private void TransactionBegan(Byte             EVSEId,
-                                      ChargingSession  Session,
-                                      String?          SignedSession,
-                                      UInt64?          RemoteStartId   = null)
+        /// <param name="Ticket">The charging ticket it was started on, and the evidence of it, where it was.</param>
+        /// <param name="Offline">Whether this station reached no back end when it began, where that is told.</param>
+        private void TransactionBegan(Byte                EVSEId,
+                                      ChargingSession     Session,
+                                      String?             SignedSession,
+                                      UInt64?             RemoteStartId   = null,
+                                      TransactionTicket?  Ticket          = null,
+                                      Boolean?            Offline         = null)
         {
 
             try
@@ -187,7 +203,9 @@ namespace cloud.charging.open.ChargingStation
                                       Owner:          owner?.Peer,
                                       Peers:          new Dictionary<String, TransactionPeer>(),
                                       SignedSession:  SignedSession,
-                                      RemoteStartId:  RemoteStartId
+                                      RemoteStartId:  RemoteStartId,
+                                      Ticket:         Ticket,
+                                      Offline:        Offline
                                   );
 
                 lock (transactionsLock)
@@ -548,6 +566,27 @@ namespace cloud.charging.open.ChargingStation
             if (Transaction.RemoteStartId is UInt64 remoteStartId)
                 payload["remoteStartId"] = remoteStartId;
 
+            // A transaction on a charging ticket: under OCPP 1.6 named by its
+            // EMSP and the whole of the ticket's id, "DE*GDF*3f2a...a55" - 39
+            // characters, longer than the CiString20 of 1.6 on purpose, as
+            // Achim decided on 2026-12-07: by the 20 characters of section
+            // 10.8 alone a CSMS cannot tell a ticket from a card, nor learn
+            // whose it is. Under OCPP 2.1 its start carries the ticket and the
+            // start request - in this event alone, not in every one (10.11).
+            if (Transaction.Ticket is TransactionTicket ticket)
+            {
+
+                if (Transaction.Token is String ticketId)
+                    payload["idTag"] = TicketIdTag16(ticket.EMSP, ticketId);
+
+                if (Started)
+                    payload["ticket"] = ticket.ToJSON();
+
+            }
+
+            if (Started && Transaction.Offline is Boolean offline)
+                payload["offline"] = offline;
+
             if (!Started)
             {
 
@@ -574,19 +613,21 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// The token a session was started with, as OCPP 2.1 types it: a card's
         /// UID, at the reader or held up by an app; a contract for Plug and
-        /// Charge; what the back end started it with. A payment at the screen
-        /// has none: it identifies a payment, not a person.
+        /// Charge; what the back end started it with; the ticket's id for a
+        /// charging ticket. A payment at the screen has none: it identifies a
+        /// payment, not a person.
         /// </summary>
         private static (String? Type, String? Token) TokenOf(ChargingSession Session)
 
             => Session.TokenUID is not String uid
                    ? (null, null)
                    : Session.Method switch {
-                         AuthorizationMethod.PnC     => (OCPPv2_1.IdTokenType.eMAID.   ToString(), uid),
-                         AuthorizationMethod.Remote  => (OCPPv2_1.IdTokenType.Central. ToString(), uid),
+                         AuthorizationMethod.PnC             => (OCPPv2_1.IdTokenType.eMAID.         ToString(), uid),
+                         AuthorizationMethod.Remote          => (OCPPv2_1.IdTokenType.Central.       ToString(), uid),
                          // Paid on the CSMS's page: the token the CSMS started it with.
-                         AuthorizationMethod.AdHoc   => (OCPPv2_1.IdTokenType.Central. ToString(), uid),
-                         _                           => (OCPPv2_1.IdTokenType.ISO14443.ToString(), uid)
+                         AuthorizationMethod.AdHoc           => (OCPPv2_1.IdTokenType.Central.       ToString(), uid),
+                         AuthorizationMethod.ChargingTicket  => (OCPPv2_1.IdTokenType.ChargingTicket.ToString(), uid),
+                         _                                   => (OCPPv2_1.IdTokenType.ISO14443.      ToString(), uid)
                      };
 
         #endregion
@@ -649,9 +690,22 @@ namespace cloud.charging.open.ChargingStation
                                     ? OCPPv2_1.RemoteStart_Id.Parse(payload["remoteStartId"]!.Value<UInt64>())
                                     : (OCPPv2_1.RemoteStart_Id?) null;
 
+            // Where it was started on a charging ticket: in its start, the EMSP
+            // as additional info of the token, the limits it is held to, and
+            // the ticket, the start request and the challenge as the evidence.
+            var ticket    = started ? TransactionTicket.TryParse(payload["ticket"]) : null;
+
             var idToken   = payload["token"]?.Value<String>() is String token
-                                ? new OCPPv2_1.IdToken(token, OCPPv2_1.IdTokenType.Parse(payload["tokenType"]?.Value<String>() ?? "ISO14443"))
+                                ? new OCPPv2_1.IdToken(token,
+                                                       OCPPv2_1.IdTokenType.Parse(payload["tokenType"]?.Value<String>() ?? "ISO14443"),
+                                                       ticket is not null
+                                                           ? [ new OCPPv2_1.AdditionalInfo(ticket.EMSP, TicketEMSPInfoType) ]
+                                                           : null)
                                 : new OCPPv2_1.IdToken("",    OCPPv2_1.IdTokenType.NoAuthorization);
+
+            var offline   = started && payload["offline"]?.Type == JTokenType.Boolean
+                                ? payload["offline"]!.Value<Boolean>()
+                                : (Boolean?) null;
 
             var meterValues = updated
                                   ? SampledValues21(payload, timestamp)
@@ -685,29 +739,43 @@ namespace cloud.charging.open.ChargingStation
                                                ? OCPPv2_1.TriggerReason.RemoteStart
                                                : OCPPv2_1.TriggerReason.Authorized
                                          : stop switch {
-                                               TransactionStop.Local           => OCPPv2_1.TriggerReason.StopAuthorized,
-                                               TransactionStop.Remote          => OCPPv2_1.TriggerReason.RemoteStop,
-                                               TransactionStop.ImmediateReset  => OCPPv2_1.TriggerReason.ResetCommand,
-                                               _                               => OCPPv2_1.TriggerReason.AbnormalCondition
+                                               TransactionStop.Local               => OCPPv2_1.TriggerReason.StopAuthorized,
+                                               TransactionStop.Remote              => OCPPv2_1.TriggerReason.RemoteStop,
+                                               TransactionStop.ImmediateReset      => OCPPv2_1.TriggerReason.ResetCommand,
+                                               TransactionStop.EnergyLimitReached  => OCPPv2_1.TriggerReason.EnergyLimitReached,
+                                               TransactionStop.TimeLimitReached    => OCPPv2_1.TriggerReason.TimeLimitReached,
+                                               _                                   => OCPPv2_1.TriggerReason.AbnormalCondition
                                            },
                                      payload["seqNo"]!.Value<UInt32>(),
                                      new OCPPv2_1.Transaction(
                                          OCPPv2_1.Transaction_Id.Parse(id),
-                                         ChargingState:  started || updated ? OCPPv2_1.ChargingStates.Charging : OCPPv2_1.ChargingStates.Idle,
-                                         StoppedReason:  started || updated
-                                                             ? null
-                                                             : stop switch {
-                                                                   TransactionStop.Local           => OCPPv2_1.StopTransactionReason.Local,
-                                                                   TransactionStop.Remote          => OCPPv2_1.StopTransactionReason.Remote,
-                                                                   TransactionStop.ImmediateReset  => OCPPv2_1.StopTransactionReason.ImmediateReset,
-                                                                   TransactionStop.PowerLoss       => OCPPv2_1.StopTransactionReason.PowerLoss,
-                                                                   _                               => OCPPv2_1.StopTransactionReason.Other
-                                                               },
-                                         RemoteStartId:  remoteStartId
+                                         ChargingState:      started || updated ? OCPPv2_1.ChargingStates.Charging : OCPPv2_1.ChargingStates.Idle,
+                                         StoppedReason:      started || updated
+                                                                 ? null
+                                                                 : stop switch {
+                                                                       TransactionStop.Local               => OCPPv2_1.StopTransactionReason.Local,
+                                                                       TransactionStop.Remote              => OCPPv2_1.StopTransactionReason.Remote,
+                                                                       TransactionStop.ImmediateReset      => OCPPv2_1.StopTransactionReason.ImmediateReset,
+                                                                       TransactionStop.PowerLoss           => OCPPv2_1.StopTransactionReason.PowerLoss,
+                                                                       TransactionStop.EnergyLimitReached  => OCPPv2_1.StopTransactionReason.EnergyLimitReached,
+                                                                       TransactionStop.TimeLimitReached    => OCPPv2_1.StopTransactionReason.TimeLimitReached,
+                                                                       _                                   => OCPPv2_1.StopTransactionReason.Other
+                                                                   },
+                                         RemoteStartId:      remoteStartId,
+                                         TransactionLimits:  ticket is not null && (ticket.KWh is not null || ticket.Minutes is not null)
+                                                                 ? new OCPPv2_1.TransactionLimits(
+                                                                       MaxEnergy:  ticket.KWh     is Decimal kWh     ? WattHour.FromKWh(kWh)         : null,
+                                                                       MaxTime:    ticket.Minutes is UInt32  minutes ? TimeSpan.FromMinutes(minutes) : null
+                                                                   )
+                                                                 : null
                                      ),
+                                     Offline:      offline,
                                      IdToken:      started ? idToken : null,
                                      EVSE:         new OCPPv2_1.EVSE(OCPPv2_1.EVSE_Id.Parse(evse), OCPPv2_1.Connector_Id.Parse(connector)),
                                      MeterValues:  meterValues,
+                                     CustomData:   ticket is not null
+                                                       ? new CustomData(Vendor_Id.GraphDefined, TicketEvidenceJSON(ticket))
+                                                       : null,
                                      Destination:  SourceRouting.To(Destination)
                                  );
 
@@ -764,8 +832,11 @@ namespace cloud.charging.open.ChargingStation
                                : 0m;
 
             // An idTag OCPP 1.6 asks for, which a payment at the screen does
-            // not have: the way it was started stands in for it.
-            var idTag    = payload["token"]?.Value<String>() is String token && OCPPv1_6.IdToken.TryParse(token, out var tokenTag)
+            // not have: the way it was started stands in for it. A charging
+            // ticket's is told as such: its EMSP and the whole of its id.
+            var idTag    = payload["idTag"]?.Value<String>() is String given && OCPPv1_6.IdToken.TryParse(given, out var givenTag)
+                               ? givenTag
+                               : payload["token"]?.Value<String>() is String token && OCPPv1_6.IdToken.TryParse(token, out var tokenTag)
                                ? tokenTag
                                : OCPPv1_6.IdToken.Parse(payload["method"]?.Value<String>() ?? nameof(AuthorizationMethod.AdHoc));
 
@@ -843,12 +914,17 @@ namespace cloud.charging.open.ChargingStation
                                     timestamp,
                                     WattHour.FromWh(meter_Wh),
                                     IdTag:            stop == TransactionStop.Local ? idTag : null,
+                                    // OCPP 1.6 has no reason for a limit reached:
+                                    // the energy or the time of a charging ticket
+                                    // ends it as "Other".
                                     Reason:           stop switch {
-                                                          TransactionStop.Local           => OCPPv1_6.Reasons.Local,
-                                                          TransactionStop.Remote          => OCPPv1_6.Reasons.Remote,
-                                                          TransactionStop.ImmediateReset  => OCPPv1_6.Reasons.HardReset,
-                                                          TransactionStop.PowerLoss       => OCPPv1_6.Reasons.PowerLoss,
-                                                          _                               => OCPPv1_6.Reasons.Other
+                                                          TransactionStop.Local               => OCPPv1_6.Reasons.Local,
+                                                          TransactionStop.Remote              => OCPPv1_6.Reasons.Remote,
+                                                          TransactionStop.ImmediateReset      => OCPPv1_6.Reasons.HardReset,
+                                                          TransactionStop.PowerLoss           => OCPPv1_6.Reasons.PowerLoss,
+                                                          TransactionStop.EnergyLimitReached  => OCPPv1_6.Reasons.Other,
+                                                          TransactionStop.TimeLimitReached    => OCPPv1_6.Reasons.Other,
+                                                          _                                   => OCPPv1_6.Reasons.Other
                                                       },
                                     TransactionData:  data,
                                     Destination:      SourceRouting.To(Destination)
