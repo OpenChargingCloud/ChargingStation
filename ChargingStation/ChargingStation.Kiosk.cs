@@ -154,7 +154,7 @@ namespace cloud.charging.open.ChargingStation
                        // dark the screen goes while nothing is happening. Only
                        // that: the display wakes for anybody who comes near it,
                        // and only the display knows that somebody has.
-                       new JProperty("dim",          Display.IsAQuietHour(now)
+                       new JProperty("dim",          Display.IsAQuietHour(InLocalTime(now))
                                                          ? Display.HowDim
                                                          : null),
 
@@ -416,7 +416,7 @@ namespace cloud.charging.open.ChargingStation
             // else's outlet to whoever paid fastest.
             if (reservation is not null)
             {
-                Error = $"EVSE {EVSEId} is reserved until {reservation.ExpiryDate.ToLocalTime():HH:mm}.";
+                Error = $"EVSE {EVSEId} is reserved until {InLocalTime(reservation.ExpiryDate):HH:mm}.";
                 return false;
             }
 
@@ -662,7 +662,7 @@ namespace cloud.charging.open.ChargingStation
                     $"until {reservation.ExpiryDate:HH:mm:ss}.",
                     "rfid", "reservation", "kiosk"
                 );
-                Error = $"EVSE {evse.Id} is reserved until {reservation.ExpiryDate.ToLocalTime():HH:mm}.";
+                Error = $"EVSE {evse.Id} is reserved until {InLocalTime(reservation.ExpiryDate):HH:mm}.";
                 return false;
             }
 

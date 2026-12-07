@@ -123,14 +123,14 @@ namespace cloud.charging.open.ChargingStation.CommandLine
 
                     return $"charging at {kW(EVSE.Power_kW ?? 0)} kW of {max}, " +
                            (EVSE.PowerIsSimulated ? "simulated - no meter is read" : "measured") +
-                           $", since {session.StartedAt.ToLocalTime():HH:mm} ({Minutes(running)})" +
+                           $", since {cli.Station.InLocalTime(session.StartedAt):HH:mm} ({Minutes(running)})" +
                            $", {Method(session.Method)}" +
                            (EVSE.Provider is not null ? $", {EVSE.Provider}" : "") +
                            (EVSE.Closing ? "; out of service once this session ends" : "");
 
                 case EVSEStatus.Reserved:
                     return EVSE.ReservedUntil is { } until
-                               ? $"reserved until {until.ToLocalTime():HH:mm}, up to {max}"
+                               ? $"reserved until {cli.Station.InLocalTime(until):HH:mm}, up to {max}"
                                : $"reserved, up to {max}";
 
                 case EVSEStatus.Inoperative:

@@ -530,7 +530,7 @@ namespace cloud.charging.open.ChargingStation
                    // Whether it is one of them right now, so that somebody
                    // setting the hours can see what they have just done without
                    // walking round to the front of the station.
-                   new JProperty("quietNow",          Display.IsAQuietHour(TimeProvider.GetUtcNow())),
+                   new JProperty("quietNow",          Display.IsAQuietHour(InLocalTime(TimeProvider.GetUtcNow()))),
 
                    new JProperty("limits",            new JObject(
                                                           new JProperty("darkestDimTo",  DisplayConfiguration.DarkestDimTo),

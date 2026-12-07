@@ -130,10 +130,12 @@ namespace cloud.charging.open.ChargingStation
         #region IsAQuietHour(Now)
 
         /// <summary>
-        /// Whether the given moment falls in the quiet hours.
+        /// Whether the given moment, in the station's local time, falls in the
+        /// quiet hours.
         /// </summary>
         /// <remarks>
-        /// In the station's own local time, because that is the time somebody
+        /// In the station's own local time - the node's, see
+        /// WWCPNode.InLocalTime - because that is the time somebody
         /// standing in front of it is keeping. Quiet hours that cross midnight
         /// are the ordinary case and not the exception: ten at night until six
         /// in the morning is one window, not two.
@@ -148,7 +150,7 @@ namespace cloud.charging.open.ChargingStation
             if (!DimsAtNight || DimFrom == DimUntil)
                 return false;
 
-            var at = TimeOnly.FromDateTime(Now.ToLocalTime().DateTime);
+            var at = TimeOnly.FromDateTime(Now.DateTime);
 
             return DimFrom < DimUntil
                        ? at >= DimFrom && at < DimUntil

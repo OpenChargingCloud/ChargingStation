@@ -193,7 +193,7 @@ namespace cloud.charging.open.ChargingStation
                     $"until {reservation.ExpiryDate:HH:mm:ss}.",
                     "localapp", "reservation", "kiosk"
                 );
-                Error = $"EVSE {evse.Id} is reserved until {reservation.ExpiryDate.ToLocalTime():HH:mm}.";
+                Error = $"EVSE {evse.Id} is reserved until {InLocalTime(reservation.ExpiryDate):HH:mm}.";
                 return false;
             }
 

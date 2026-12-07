@@ -321,7 +321,7 @@ namespace cloud.charging.open.ChargingStation
                             : sessions.ContainsKey(evseId)
                                   ? $"EVSE {evseId} is already charging."
                                   : reservation is not null && !reservation.Admits(IdToken)
-                                        ? $"EVSE {evseId} is reserved until {reservation.ExpiryDate.ToLocalTime():HH:mm}."
+                                        ? $"EVSE {evseId} is reserved until {InLocalTime(reservation.ExpiryDate):HH:mm}."
                                         : null;
 
             if (Why is not null)

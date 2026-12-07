@@ -626,6 +626,29 @@ namespace cloud.charging.open.ChargingStation.Tests
         }
 
         /// <summary>
+        /// The hours are read on the clock of the moment given - the station's
+        /// local time, as WWCPNode.InLocalTime gives it - and not on this
+        /// machine's: one instant is a quiet hour in Singapore and none in
+        /// London.
+        /// </summary>
+        [Test]
+        public void QuietHoursAreReadInTheLocalTimeOfTheMomentGiven()
+        {
+
+            var night      = new DisplayConfiguration(new TimeOnly(22, 0), new TimeOnly(6, 0), 0.3);
+            var instant    = new DateTimeOffset(2026, 3, 1, 15, 30, 0, TimeSpan.Zero);
+
+            Assert.Multiple(() => {
+
+                Assert.That(night.IsAQuietHour(instant.ToOffset(TimeSpan.FromHours(8))),  Is.True,  "half past eleven in Singapore is not a quiet hour");
+                Assert.That(night.IsAQuietHour(instant),                                  Is.False, "half past three in London is a quiet hour");
+                Assert.That(night.IsAQuietHour(instant.ToOffset(TimeSpan.FromHours(-8))),  Is.False, "half past seven in the morning in Los Angeles is a quiet hour");
+
+            });
+
+        }
+
+        /// <summary>
         /// And a window inside one day is still a window.
         /// </summary>
         [Test]

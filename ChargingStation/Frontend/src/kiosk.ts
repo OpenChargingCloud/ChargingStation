@@ -15,8 +15,10 @@ import { bundleIn,
          whatIsHappening,
          type DisplayMessage } from './kiosk-rules';
 
+import type { LocalTime } from '@node/api/client';
 import { config } from '@node/config';
 import { must } from '@node/html';
+import { timeZoneAt } from '@node/ui';
 import { html, nothing, render, repeat, unsafeHTML } from '@node/view';
 
 import './styles/kiosk.scss';
@@ -287,6 +289,8 @@ interface KioskState {
     clock:        {
                       now:        string;
                       source:     string;
+                      /** The local time to show it in - the node's; nothing for this screen's own. */
+                      localTime?: LocalTime | null;
                       nts:        { enabled: boolean; group: string | null; server: string | null; lastServer: string | null;
                                     servers: string[] | null; minServers: number | null;
                                     asked: number | null; answered: number | null;
@@ -771,9 +775,22 @@ function clockText(): string {
 
     const stationNow = new Date(Date.parse(state.clock?.now ?? state.timestamp) + ageOfWhatIsShown());
 
-    return Number.isNaN(stationNow.getTime())
-               ? ''
-               : stationNow.toLocaleTimeString(document.documentElement.lang || 'en', { hour12: false });
+    if (Number.isNaN(stationNow.getTime()))
+        return '';
+
+    const language = document.documentElement.lang || 'en';
+    const timeZone = timeZoneAt(stationNow, state.clock?.localTime ?? null);
+
+    // In the station's local time, where it has one set; a zone this browser
+    // does not know is shown in its own, as before there was one.
+    try
+    {
+        return stationNow.toLocaleTimeString(language, timeZone === undefined ? { hour12: false } : { hour12: false, timeZone });
+    }
+    catch
+    {
+        return stationNow.toLocaleTimeString(language, { hour12: false });
+    }
 
 }
 

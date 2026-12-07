@@ -49,6 +49,9 @@ let refusal: string | null = null;
 /** Whether the station says the picture should walk against burn-in. */
 let walking = false;
 
+/** The local time the station says to show its clock in; null for the screen's own. */
+let localTime: { timeZone?: string; offset?: string } | null = null;
+
 function aStation() {
     return {
         station:      { name: 'Test station', logo: null, language: 'en' },
@@ -57,7 +60,7 @@ function aStation() {
                         nts: { enabled: true, group: null, server: 'ptbtime1.ptb.de.', lastServer: 'ptbtime1.ptb.de.', servers: null,
                                minServers: null, asked: 1, answered: 1, checkedAt: '2026-10-04T11:59:30Z', ageSeconds: 30,
                                offset_ms: 2, everySeconds: 900 },
-                        legal: false, authority: null, why: 'notClaimed' },
+                        legal: false, authority: null, why: 'notClaimed', localTime },
         evses:        [ 1, 2 ].map(id => ({
                             id, label: `EVSE ${id}`, status: id === 2 ? secondIs : 'available', closing: false, maxPower_kW: 22,
                             currentPower_kW: null, powerIsSimulated: true,
@@ -181,6 +184,31 @@ describe('the display', () => {
 
         assert.equal(root.querySelectorAll('#clock').length, 1, 'the clock is there twice');
         assert.match(root.querySelector('#clock')?.textContent ?? '', /\d{1,2}:\d{2}:\d{2}/, 'the clock went');
+
+    });
+
+    it('shows its clock in the station\'s local time, by an offset or by a time zone', async () => {
+
+        const clock = () => root.querySelector('#clock')?.textContent ?? '';
+
+        localTime = { offset: '+05:30' };
+
+        try
+        {
+            await passes(2000);
+            await passes(1000);
+            await until(() => /^17:3\d:\d\d/.test(clock()), `the clock is not in the station's local time: ${clock()}`);
+
+            localTime = { timeZone: 'America/New_York' };
+            await passes(2000);
+            await passes(1000);
+            await until(() => /^0[78]:\d\d:\d\d/.test(clock()), `the clock is not in the station's time zone: ${clock()}`);
+        }
+        finally
+        {
+            localTime = null;
+            await passes(2000);
+        }
 
     });
 
