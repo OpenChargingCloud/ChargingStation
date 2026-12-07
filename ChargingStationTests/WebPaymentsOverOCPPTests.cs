@@ -39,7 +39,9 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// 2.1: the EVSE is held while somebody pays, given free when the payment
     /// fails, and charged on as an AdHoc session of this station's own when
     /// the CSMS starts it - told back as a RemoteStart with the CSMS's id, and
-    /// ended as a RemoteStop.
+    /// ended as a RemoteStop. Over OCPP 1.6 the same, with the notifications
+    /// as DataTransfers of the vendor "cloud.charging.open", the connector as
+    /// the EVSE, and the transaction by the id the CSMS gave it.
     /// </summary>
     [TestFixture]
     public class WebPaymentsOverOCPPTests
@@ -112,16 +114,16 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #region (private) Registered() / Ask(Action, Payload) / Within(Condition) / Sent(Action, Count) / EVSE
 
-        private async Task Registered()
+        private async Task Registered(String Version = "2.1")
         {
 
-            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("A CSMS of OCPP 2.1"), URL.Parse($"ws://127.0.0.1:{csms!.Port}/cs001"), "CSMS", true, null, null,
-                                                              out _, out var error, OCPPVersion: "2.1"),
+            Assert.That(station!.Connections.TryAddConnection(I18NString.Create($"A CSMS of OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{csms!.Port}/cs001"), "CSMS", true, null, null,
+                                                              out _, out var error, OCPPVersion: Version),
                         Is.True, error);
 
             station = await TestStations.Booted(station, directory);
 
-            Assert.That(await Within(() => station!.RegistrationJSON()["2.1"]?["state"]?.Value<String>() == "Accepted"), Is.True,
+            Assert.That(await Within(() => station!.RegistrationJSON()[Version]?["state"]?.Value<String>() == "Accepted"), Is.True,
                         "the station did not register");
 
         }
@@ -329,6 +331,128 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That((await Start()).Value<String>("status"),             Is.EqualTo("Accepted"));
             Assert.That(EVSE["session"]?.Value<String>("method"),            Is.EqualTo("Remote"));
+
+        }
+
+        #endregion
+
+
+        #region (private) WebPayment16(MessageId, Data)
+
+        /// <summary>
+        /// A DataTransfer of the CSMS's vendor over OCPP 1.6.
+        /// </summary>
+        private Task<JObject> WebPayment16(String MessageId, JObject Data)
+
+            => Ask("DataTransfer", new JObject(
+                       new JProperty("vendorId",   "cloud.charging.open"),
+                       new JProperty("messageId",  MessageId),
+                       new JProperty("data",       Data)
+                   ));
+
+        #endregion
+
+        #region APaidSession_OverOCPP16_IsStartedAndStoppedAsOverOCPP21()
+
+        /// <summary>
+        /// Over OCPP 1.6: the connector is held while somebody pays, the
+        /// RemoteStartTransaction with the session's token starts an AdHoc
+        /// session told as a StartTransaction with that token, and the
+        /// RemoteStopTransaction of the id the CSMS gave it ends it.
+        /// </summary>
+        [Test]
+        public async Task APaidSession_OverOCPP16_IsStartedAndStoppedAsOverOCPP21()
+        {
+
+            await Registered("1.6");
+
+            var told = await WebPayment16("NotifyWebPaymentStarted", new JObject(
+                                              new JProperty("connectorId",  1),
+                                              new JProperty("timeout",      120)
+                                          ));
+
+            Assert.That(told.Value<String>("status"),  Is.EqualTo("Accepted"), told.ToString(Formatting.None));
+            Assert.That(EVSE["payment"]?.Type,          Is.EqualTo(JTokenType.Object), "the display does not say that somebody pays");
+
+            var (card, refusal) = await station!.PresentToken("reader", null, ACard);
+            Assert.That(card,     Is.Null, "a card started where somebody pays");
+            Assert.That(refusal,  Does.Contain("paying"));
+
+            var started = await Ask("RemoteStartTransaction", new JObject(
+                                        new JProperty("connectorId",  1),
+                                        new JProperty("idTag",        PaidToken)
+                                    ));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            var transaction = station.Transactions.RunningAt(1);
+
+            Assert.Multiple(() => {
+                Assert.That(transaction,                                  Is.Not.Null);
+                Assert.That(transaction!.Method,                          Is.EqualTo("AdHoc"));
+                Assert.That(EVSE["session"]?.Value<String>("method"),     Is.EqualTo("AdHoc"));
+            });
+
+            var start = (await Sent("StartTransaction", 1))[0];
+
+            Assert.Multiple(() => {
+                Assert.That(start.Value<Int32>("connectorId"),  Is.EqualTo(1));
+                Assert.That(start.Value<String>("idTag"),       Is.EqualTo(PaidToken));
+            });
+
+            // The CSMS gave it the id 4711, and stops it by that.
+            Assert.That(await Within(() => station.Transactions.RunningAt(1)?.Peers.Values.Any(peer => peer.TransactionId16 == 4711) == true), Is.True,
+                        "the station never kept the id the CSMS gave the transaction");
+
+            Assert.That((await Ask("RemoteStopTransaction", new JObject(new JProperty("transactionId", 4712)))).Value<String>("status"),
+                        Is.EqualTo("Rejected"));
+
+            var stopped = await Ask("RemoteStopTransaction", new JObject(new JProperty("transactionId", 4711)));
+            Assert.That(stopped.Value<String>("status"), Is.EqualTo("Accepted"));
+
+            Assert.That(EVSE["session"]?.Type, Is.Not.EqualTo(JTokenType.Object), "the session runs on");
+
+            var stop = (await Sent("StopTransaction", 1))[0];
+
+            Assert.Multiple(() => {
+                Assert.That(stop.Value<Int32>("transactionId"),  Is.EqualTo(4711));
+                Assert.That(stop.Value<String>("reason"),        Is.EqualTo("Remote"));
+            });
+
+        }
+
+        #endregion
+
+        #region AFailedPayment_OverOCPP16_GivesTheConnectorFree()
+
+        /// <summary>
+        /// Over OCPP 1.6: NotifyWebPaymentFailed gives the connector free; a
+        /// message of the vendor the station does not know is said so.
+        /// </summary>
+        [Test]
+        public async Task AFailedPayment_OverOCPP16_GivesTheConnectorFree()
+        {
+
+            await Registered("1.6");
+
+            await WebPayment16("NotifyWebPaymentStarted", new JObject(new JProperty("connectorId", 1), new JProperty("timeout", 120)));
+
+            var failed = await WebPayment16("NotifyWebPaymentFailed", new JObject(
+                                                new JProperty("connectorId",   1),
+                                                new JProperty("errorMessage",  new JObject(new JProperty("en", "declined")))
+                                            ));
+
+            Assert.That(failed.Value<String>("status"),  Is.EqualTo("Accepted"), failed.ToString(Formatting.None));
+            Assert.That(EVSE["payment"]?.Type,            Is.Not.EqualTo(JTokenType.Object));
+
+            var (card, refusal) = await station!.PresentToken("reader", null, ACard);
+            Assert.That(card, Is.Not.Null, refusal);
+
+            Assert.That((await WebPayment16("NotifyWebPaymentSomethingElse", new JObject(new JProperty("connectorId", 1)))).Value<String>("status"),
+                        Is.EqualTo("UnknownMessageId"));
+
+            Assert.That((await WebPayment16("NotifyWebPaymentStarted", new JObject(new JProperty("connectorId", 9)))).Value<String>("status"),
+                        Is.EqualTo("Rejected"));
 
         }
 

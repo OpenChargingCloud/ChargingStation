@@ -878,6 +878,15 @@ screen is worth nothing. `{evseId}` in the template is filled in per outlet and
 on the screen, the one on it and the one after it, so a code read in the last
 second of its slot is still good for the whole slot after it.
 
+What the CSMS then does with the payment it tells this station over OCPP: the
+EVSE is held while somebody pays (`NotifyWebPaymentStarted`) and given free
+when it comes to nothing (`NotifyWebPaymentFailed`), and the charge is started
+and stopped as an AdHoc session of this station (`RequestStartTransaction`,
+`RequestStopTransaction`). Over OCPP 1.6 the two notifications are
+DataTransfers of the vendor `cloud.charging.open`, the connector is the EVSE,
+and the charge is started and stopped with `RemoteStartTransaction` and
+`RemoteStopTransaction`.
+
 **This is the one section with no page and no HTTP route.** The shared secret is
 the one piece of configuration in this station worth stealing, and the display
 it ends up on hangs in public - so it stays in the file, and changing it is

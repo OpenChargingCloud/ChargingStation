@@ -23,6 +23,7 @@ using Newtonsoft.Json.Linq;
 
 using cloud.charging.open.ChargingStation.Kiosk;
 
+using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 #endregion
@@ -33,9 +34,12 @@ namespace cloud.charging.open.ChargingStation
     /// <summary>
     /// A web payment the CSMS takes: somebody scanned the code on the display
     /// and pays on the CSMS's payment page, and the CSMS tells this station
-    /// over OCPP 2.1 how it goes - NotifyWebPaymentStarted while they pay,
+    /// how it goes - NotifyWebPaymentStarted while they pay,
     /// NotifyWebPaymentFailed where it came to nothing, RequestStartTransaction
     /// once it is paid, RequestStopTransaction when they stop on their phone.
+    /// Over OCPP 1.6 the same, as RemoteStartTransaction and
+    /// RemoteStopTransaction, and the two notifications as DataTransfers of
+    /// the vendor "cloud.charging.open".
     /// </summary>
     /// <remarks>
     /// <para>
@@ -148,6 +152,114 @@ namespace cloud.charging.open.ChargingStation
                                stopped
                                    ? null
                                    : new OCPPv2_1.StatusInfo("Rejected", why)
+                           )
+                       );
+
+            };
+
+        }
+
+        #endregion
+
+        #region (private) AttachWebPayments16(ChargePoint)
+
+        /// <summary>
+        /// The vendor of the DataTransfers a CSMS tells of its web payments
+        /// with, over OCPP 1.6.
+        /// </summary>
+        public const String WebPaymentVendor = "cloud.charging.open";
+
+        /// <summary>
+        /// Answer what the CSMS says of its web payments, over OCPP 1.6: the
+        /// connector is the EVSE, as everywhere in this station.
+        /// </summary>
+        private void AttachWebPayments16(OCPPv1_6.TestChargePointNode ChargePoint)
+        {
+
+            ChargePoint.OnDataTransferByOwner = (request, cancellationToken) => {
+
+                // Any other DataTransfer is the node's to answer.
+                if (request.VendorId.TextId != WebPaymentVendor)
+                    return Task.FromResult<OCPPv1_6.DataTransferResponse?>(null);
+
+                var data       = request.Data as JObject;
+                var connector  = data?["connectorId"]?.Type == JTokenType.Integer
+                                     ? data["connectorId"]!.Value<Int64>()
+                                     : -1;
+
+                var known      = connector > 0 && request.MessageId?.TextId switch {
+
+                                     "NotifyWebPaymentStarted"  => PaymentStarted(
+                                                                       (UInt64) connector,
+                                                                       TimeSpan.FromSeconds(data?["timeout"]?.Type == JTokenType.Integer
+                                                                                                ? data["timeout"]!.Value<Int64>()
+                                                                                                : 0)
+                                                                   ),
+
+                                     "NotifyWebPaymentFailed"   => PaymentFailed(
+                                                                       (UInt64) connector,
+                                                                       data?["errorMessage"] is JObject message
+                                                                           ? org.GraphDefined.Vanaheimr.Illias.I18NString.Parse(message)?.ToString()
+                                                                           : data?["errorMessage"]?.Type == JTokenType.String ? data["errorMessage"]!.Value<String>() : null
+                                                                   ),
+
+                                     _                          => (Boolean?) null
+
+                                 } is true;
+
+                return Task.FromResult<OCPPv1_6.DataTransferResponse?>(
+                           new OCPPv1_6.DataTransferResponse(
+                               request,
+                               request.MessageId?.TextId is "NotifyWebPaymentStarted" or "NotifyWebPaymentFailed"
+                                   ? known
+                                         ? OCPPv1_6.DataTransferStatus.Accepted
+                                         : OCPPv1_6.DataTransferStatus.Rejected
+                                   : OCPPv1_6.DataTransferStatus.UnknownMessageId
+                           )
+                       );
+
+            };
+
+            ChargePoint.OnRemoteStartTransactionByOwner = (request, cancellationToken) => {
+
+                var started = RemoteStart(
+                                  request.ConnectorId?.Value,
+                                  new OCPPv2_1.IdToken(request.IdTag.ToString(), OCPPv2_1.IdTokenType.Central),
+                                  null,
+                                  null,
+                                  out _,
+                                  out _
+                              );
+
+                return Task.FromResult<OCPPv1_6.CP.RemoteStartTransactionResponse?>(
+                           new OCPPv1_6.CP.RemoteStartTransactionResponse(
+                               request,
+                               started
+                                   ? OCPPv1_6.RemoteStartStopStatus.Accepted
+                                   : OCPPv1_6.RemoteStartStopStatus.Rejected
+                           )
+                       );
+
+            };
+
+            ChargePoint.OnRemoteStopTransactionByOwner = (request, cancellationToken) => {
+
+                // The CSMS says the transaction by the id it gave it when it
+                // answered StartTransaction.
+                var id       = request.TransactionId.Value;
+                var running  = Transactions.Running.FirstOrDefault(transaction => transaction.Peers.Values.Any(peer => peer.TransactionId16 == id));
+
+                var stopped  = running is not null && RemoteStop(running.Id, out _);
+
+                if (running is null)
+                    Log.Notice($"The CSMS asked to stop transaction {id}: none such is running.", "ocpp", "transactions");
+
+                return Task.FromResult<OCPPv1_6.CP.RemoteStopTransactionResponse?>(
+                           new OCPPv1_6.CP.RemoteStopTransactionResponse(
+                               request,
+                               stopped
+                                   ? OCPPv1_6.RemoteStartStopStatus.Accepted
+                                   : OCPPv1_6.RemoteStartStopStatus.Rejected
                            )
                        );
 
@@ -278,13 +390,13 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         /// <param name="EVSEId">The EVSE; OCPP lets the station choose where none is given, and this one does not.</param>
         /// <param name="IdToken">The token the CSMS starts it with.</param>
-        /// <param name="RemoteStartId">The CSMS's id of the start, told back with the transaction.</param>
+        /// <param name="RemoteStartId">The CSMS's id of the start, told back with the transaction - none over OCPP 1.6.</param>
         /// <param name="Limits">What the CSMS limits it to, if anything.</param>
         /// <param name="TransactionId">The transaction it is.</param>
         /// <param name="Why">Why nothing started.</param>
         public Boolean RemoteStart(UInt64?                       EVSEId,
                                    OCPPv2_1.IdToken              IdToken,
-                                   UInt64                        RemoteStartId,
+                                   UInt64?                       RemoteStartId,
                                    OCPPv2_1.TransactionLimits?   Limits,
                                    out String?                   TransactionId,
                                    out String?                   Why)

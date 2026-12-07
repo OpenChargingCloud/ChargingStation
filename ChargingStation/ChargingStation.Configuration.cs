@@ -2029,7 +2029,8 @@ namespace cloud.charging.open.ChargingStation
 
             // And the web payments a CSMS takes for this station's EVSEs - see
             // ChargingStation.WebPayments.cs.
-            AttachWebPayments(chargingStation);
+            AttachWebPayments  (chargingStation);
+            AttachWebPayments16(chargePoint);
 
             // And the ticket issuers and the status lists of the EMSPs whose
             // charging tickets this station starts on by itself - see
