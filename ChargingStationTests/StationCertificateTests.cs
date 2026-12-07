@@ -55,7 +55,7 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// certificate and writing down which one it was shown.
     /// </remarks>
     [TestFixture]
-    public class StationCertificateTests
+    public partial class StationCertificateTests
     {
 
         #region (class) CSMS

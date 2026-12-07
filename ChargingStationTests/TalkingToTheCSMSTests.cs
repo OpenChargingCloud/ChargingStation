@@ -192,6 +192,11 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                       new JProperty("idTokenInfo",   new JObject(new JProperty("status", CardStatus)))
                                                   ),
 
+                           // Both versions take a signing request alike.
+                           "SignCertificate"   => new JObject(
+                                                      new JProperty("status",        "Accepted")
+                                                  ),
+
                            _                   => new JObject()
 
                        });

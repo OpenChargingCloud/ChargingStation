@@ -609,6 +609,15 @@ namespace cloud.charging.open.ChargingStation
 
             }
 
+            // The certificate of a key a CSMS had this station make by
+            // EnrollCertificate, other than its own - see ChargingStation.Enrollment.cs.
+            if (Request.SignCertificateRequestId is Int32 enrolled                       &&
+                OCPPConnecting.Enrollments.TryGet(enrolled, out var enrollment)          &&
+                enrollment.CertificateType != protocols.OCPP.CertificateEnrollment.ChargingStationCertificate)
+            {
+                return Task.FromResult<OCPPv2_1.CS.CertificateSignedResponse?>(EnrolledCertificateSigned(Request, enrollment));
+            }
+
             if (Request.CertificateType is OCPPv2_1.CertificateSigningUse type &&
                 type != OCPPv2_1.CertificateSigningUse.ChargingStationCertificate)
             {
@@ -641,6 +650,10 @@ namespace cloud.charging.open.ChargingStation
             var pending = keyId is not null && pendingStationCertificates.TryRemove(keyId, out var waited)
                               ? waited
                               : null;
+
+            // A key of its own a CSMS had it make by EnrollCertificate waits no longer.
+            foreach (var done in OCPPConnecting.Enrollments.All.Where(waiting => waiting.KeyId == keyId))
+                OCPPConnecting.Enrollments.Remove(done);
 
             // Kept beside its key: this runtime cannot show it to anybody.
             if (identity is null)

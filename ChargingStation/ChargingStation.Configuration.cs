@@ -2042,6 +2042,7 @@ namespace cloud.charging.open.ChargingStation
             // "DNS over OCPP", sections 3.1 and 5).
             OCPPConnecting.ServeResolveDNS(chargingStation, chargePoint);
             AttachStationCertificate(chargingStation);
+            AttachEnrollment(chargePoint);
             OCPPConnecting.AttachTLSClient(chargingStation);
             deviceModelBridge.Configure(chargePoint);
 
