@@ -792,6 +792,59 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region ADryRunDuringARequestOfTheCSMSDoesNotAskOverItsConnection()
+
+        /// <summary>
+        /// Section 7.2: while the station answers a SetVariables of its CSMS,
+        /// it reads nothing more from that connection until it has answered. So
+        /// the dry run of the change does not ask a name server over that
+        /// connection - which would only be waited for until the time of the
+        /// dry run is up, ten seconds -, and the change is answered at once.
+        /// </summary>
+        /// <remarks>
+        /// The station keeps resolving the names of all its connections, and
+        /// its second one - never dialled - is made by a name that only the
+        /// resolver of the CSMS knows. Once connected by name, the station has
+        /// the name server over OCPP alone, which that name would be asked of.
+        /// </remarks>
+        [Test]
+        public async Task ADryRunDuringARequestOfTheCSMSDoesNotAskOverItsConnection()
+        {
+
+            var port = await ANameServer("csms.station.internal. 300 IN A 127.0.0.1");
+
+            CSMS21();
+            await AStation("2.1",
+                           DNS:   $$"""{ "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ], "maxRetries": 0 }""",
+                           Host:  "csms.station.internal");
+
+            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("A local controller, not dialled"), URL.Parse("ws://lc1.station.internal:1/cs001"), "CSMS", false, null, null,
+                                                              out _, out var error, OCPPVersion: "2.1"),
+                        Is.True, error);
+
+            Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                              { "servers": [ { "id": "csms", "transport": "OCPP", "ocpp": { "connection": "{{connection}}", "timeoutSeconds": 5 } } ],
+                                                                "maxRetries": 0 }
+                                                              """), out error),
+                        Is.True, error);
+
+            var asked    = Requests().Length;
+            var watch    = Stopwatch.StartNew();
+
+            var changed  = await SetVariablesOfTheCSMS((null, "MaxRetries", "1"));
+
+            watch.Stop();
+
+            Assert.Multiple(() => {
+                Assert.That(changed.Select(result => result.AttributeStatus),  Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Accepted), Said(changed));
+                Assert.That(watch.Elapsed,                                      Is.LessThan(TimeSpan.FromSeconds(5)),               "the dry run waited for the connection of the request");
+                Assert.That(Requests().Length,                                  Is.EqualTo(asked),                                  "the dry run asked over the connection of the request");
+            });
+
+        }
+
+        #endregion
+
         #region T13_WhileTheConnectionIsDownTheCacheAnswers_StaleAnswersIncluded()
 
         /// <summary>
