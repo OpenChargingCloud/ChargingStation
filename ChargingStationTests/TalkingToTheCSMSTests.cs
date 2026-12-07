@@ -108,6 +108,19 @@ namespace cloud.charging.open.ChargingStation.Tests
             public Int32            NextTransactionId  { get; set; } = 4711;
 
             /// <summary>
+            /// A request it sends the station once, right behind its answer to
+            /// the next StartTransaction: what the station is asked while it
+            /// may not have taken that answer in yet.
+            /// </summary>
+            public String?          AfterTheStartIsAnswered
+            {
+                get => afterTheStartIsAnswered;
+                set => afterTheStartIsAnswered = value;
+            }
+
+            private String? afterTheStartIsAnswered;
+
+            /// <summary>
             /// A CSMS listening on the given port, or on a free one.
             /// </summary>
             /// <param name="Port">A port nothing listens on yet, for a CSMS that comes after the station connected to it.</param>
@@ -140,6 +153,13 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                     if (answer is not null)
                         await Server.SendTextMessage(connection, answer.ToString(Formatting.None));
+
+                    if (answer is not null &&
+                        message[2].Value<String>() == "StartTransaction" &&
+                        Interlocked.Exchange(ref afterTheStartIsAnswered, null) is String after)
+                    {
+                        await Server.SendTextMessage(connection, after);
+                    }
 
                 };
 

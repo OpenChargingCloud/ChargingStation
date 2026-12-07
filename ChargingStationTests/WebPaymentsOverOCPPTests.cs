@@ -423,6 +423,57 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region AStop_OverOCPP16_RightBehindTheAnswerToTheStart_StopsIt()
+
+        /// <summary>
+        /// Over OCPP 1.6: a CSMS may stop a transaction as soon as it answered
+        /// its StartTransaction - and the RemoteStopTransaction may be taken
+        /// up before the station has taken in that answer and knows the id it
+        /// gave. The station waits for that answer, and stops it.
+        /// </summary>
+        [Test]
+        public async Task AStop_OverOCPP16_RightBehindTheAnswerToTheStart_StopsIt()
+        {
+
+            await Registered("1.6");
+
+            var stopId = Guid.NewGuid().ToString();
+
+            csms!.AfterTheStartIsAnswered = new JArray(2, stopId, "RemoteStopTransaction",
+                                                 new JObject(new JProperty("transactionId", 4711))
+                                             ).ToString(Formatting.None);
+
+            await WebPayment16("NotifyWebPaymentStarted", new JObject(
+                                   new JProperty("connectorId",  1),
+                                   new JProperty("timeout",      120)
+                               ));
+
+            var started = await Ask("RemoteStartTransaction", new JObject(
+                                        new JProperty("connectorId",  1),
+                                        new JProperty("idTag",        PaidToken)
+                                    ));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            var stopped = await csms.Sent(message => message[0].Value<Int32>() is 3 or 4 &&
+                                                     message[1].Value<String>() == stopId);
+
+            Assert.That(stopped,                               Is.Not.Null, "the station did not answer the RemoteStopTransaction");
+            Assert.That(stopped![2]?["status"]?.Value<String>(), Is.EqualTo("Accepted"), stopped.ToString(Formatting.None));
+
+            Assert.That(await Within(() => station!.Transactions.RunningAt(1) is null), Is.True, "the transaction runs on");
+
+            var stop = (await Sent("StopTransaction", 1))[0];
+
+            Assert.Multiple(() => {
+                Assert.That(stop.Value<Int32>("transactionId"),  Is.EqualTo(4711));
+                Assert.That(stop.Value<String>("reason"),        Is.EqualTo("Remote"));
+            });
+
+        }
+
+        #endregion
+
         #region AFailedPayment_OverOCPP16_GivesTheConnectorFree()
 
         /// <summary>

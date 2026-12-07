@@ -22,6 +22,7 @@ using System.Collections.Concurrent;
 using Newtonsoft.Json.Linq;
 
 using cloud.charging.open.ChargingStation.Kiosk;
+using cloud.charging.open.ChargingStation.Transactions;
 
 using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
@@ -242,25 +243,23 @@ namespace cloud.charging.open.ChargingStation
 
             };
 
-            ChargePoint.OnRemoteStopTransactionByOwner = (request, cancellationToken) => {
+            ChargePoint.OnRemoteStopTransactionByOwner = async (request, cancellationToken) => {
 
                 // The CSMS says the transaction by the id it gave it when it
                 // answered StartTransaction.
                 var id       = request.TransactionId.Value;
-                var running  = Transactions.Running.FirstOrDefault(transaction => transaction.Peers.Values.Any(peer => peer.TransactionId16 == id));
+                var running  = await RunningAs16(id, cancellationToken);
 
                 var stopped  = running is not null && RemoteStop(running.Id, out _);
 
                 if (running is null)
                     Log.Notice($"The CSMS asked to stop transaction {id}: none such is running.", "ocpp", "transactions");
 
-                return Task.FromResult<OCPPv1_6.CP.RemoteStopTransactionResponse?>(
-                           new OCPPv1_6.CP.RemoteStopTransactionResponse(
-                               request,
-                               stopped
-                                   ? OCPPv1_6.RemoteStartStopStatus.Accepted
-                                   : OCPPv1_6.RemoteStartStopStatus.Rejected
-                           )
+                return new OCPPv1_6.CP.RemoteStopTransactionResponse(
+                           request,
+                           stopped
+                               ? OCPPv1_6.RemoteStartStopStatus.Accepted
+                               : OCPPv1_6.RemoteStartStopStatus.Rejected
                        );
 
             };
@@ -487,6 +486,55 @@ namespace cloud.charging.open.ChargingStation
 
             Why = null;
             return true;
+
+        }
+
+        #endregion
+
+        #region (private) RunningAs16(TransactionId, CancellationToken)
+
+        /// <summary>
+        /// How long a RemoteStopTransaction of OCPP 1.6 waits for the answer
+        /// to a StartTransaction that is still out: the CSMS may stop a
+        /// transaction as soon as it answered its start - before this station
+        /// has taken that answer in and knows the id it gave.
+        /// </summary>
+        public static readonly TimeSpan StartAnswerPatience = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// The running transaction a CSMS of OCPP 1.6 gave the given id: where
+        /// none has it yet while a start still waits for its answer, once that
+        /// answer came, for at most StartAnswerPatience.
+        /// </summary>
+        private async Task<StationTransaction?> RunningAs16(UInt64             TransactionId,
+                                                            CancellationToken  CancellationToken)
+        {
+
+            var waited = System.Diagnostics.Stopwatch.StartNew();
+
+            while (true)
+            {
+
+                var running = Transactions.Running;
+
+                if (running.FirstOrDefault(transaction => transaction.Peers.Values.Any(peer => peer.TransactionId16 == TransactionId)) is StationTransaction found)
+                    return found;
+
+                var startOut = running.Any(transaction => transaction.Peers.Values.Any(peer => peer.StartQueued && peer.TransactionId16 is null));
+
+                if (!startOut || waited.Elapsed > StartAnswerPatience || CancellationToken.IsCancellationRequested)
+                    return null;
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(20), CancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+
+            }
 
         }
 
