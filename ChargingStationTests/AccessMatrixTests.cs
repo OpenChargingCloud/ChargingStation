@@ -139,6 +139,13 @@ namespace cloud.charging.open.ChargingStation.Tests
             ("GET",    "api/v1/configuration/calibration",               Everybody),
             ("PUT",    "api/v1/configuration/calibration",               TheInstaller),
 
+            ("GET",    "api/v1/configuration/tickets",                   Everybody),
+            ("PUT",    "api/v1/configuration/tickets",                   TheOperator),
+            ("GET",    "api/v1/tickets",                                 Everybody),
+
+            ("GET",    "api/v1/configuration/operator",                  Everybody),
+            ("PUT",    "api/v1/configuration/operator",                  TheOperator),
+
             ("GET",    "api/v1/configuration/authentications",           Everybody),
             ("POST",   "api/v1/configuration/authentications",           TheOperator),
             ("POST",   "api/v1/configuration/authentications/update",    TheOperator),

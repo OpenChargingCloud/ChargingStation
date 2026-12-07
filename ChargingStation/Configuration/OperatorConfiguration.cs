@@ -77,7 +77,32 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// Whether this section says anything at all.
         /// </summary>
         public Boolean IsEmpty
-            => Name is null && Logo is null && Language is null && EMPs is null && OfflineCards is null;
+            => Name is null && Logo is null && Language is null && EMPs is null && OfflineCards is null &&
+               PartyId is null && Country is null;
+
+        /// <summary>
+        /// The operator as its party in the roaming networks - two letters of
+        /// its country, '*' and its three letters or digits, e.g. "DE*GEF" -,
+        /// or null where the file does not say.
+        /// </summary>
+        /// <remarks>
+        /// Who this station is to a charging ticket (white paper "Charging
+        /// Tickets", section 10.5): a ticket that charges with some CPOs alone
+        /// is held to it. A station without one starts no charge on a ticket
+        /// by itself, and runs as it did otherwise.
+        /// </remarks>
+        public String? PartyId { get; init; }
+
+        /// <summary>
+        /// The country this station stands in, ISO 3166-1 alpha-2, e.g. "DE",
+        /// or null where the file does not say.
+        /// </summary>
+        /// <remarks>
+        /// What a ticket that charges in some countries alone is held to. Not
+        /// necessarily the country of <see cref="PartyId"/>: an operator
+        /// runs stations abroad, too.
+        /// </remarks>
+        public String? Country { get; init; }
 
         /// <summary>
         /// What becomes of a card while this station cannot ask its back end
@@ -253,7 +278,123 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
-            Configuration = new OperatorConfiguration(name, logo, language, emps) { OfflineCards = offlineCards };
+            #region Party id and country
+
+            if (!TryParsePartyId(JSON["partyId"], $"{SectionName}.partyId", out var partyId, out Error) ||
+                !TryParseCountry(JSON["country"], $"{SectionName}.country", out var country, out Error))
+            {
+                return false;
+            }
+
+            #endregion
+
+            Configuration = new OperatorConfiguration(name, logo, language, emps) {
+                                OfflineCards  = offlineCards,
+                                PartyId       = partyId,
+                                Country       = country
+                            };
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region (static) TryParsePartyId(JSON, Where, out PartyId, out Error)
+
+        /// <summary>
+        /// A party in the roaming networks: two letters of its country, '*' and
+        /// three letters or digits - "DE*GEF" -, written in capitals whatever
+        /// case it was typed in. Absent, null and blank come back as null.
+        /// </summary>
+        /// <param name="JSON">What the file or a request says.</param>
+        /// <param name="Where">Where it says it, for the error.</param>
+        /// <param name="PartyId">The party id, or null.</param>
+        /// <param name="Error">What is wrong with it.</param>
+        public static Boolean TryParsePartyId(JToken?                           JSON,
+                                              String                            Where,
+                                              out String?                       PartyId,
+                                              [NotNullWhen(false)] out String?  Error)
+        {
+
+            PartyId  = null;
+            Error    = null;
+
+            if (JSON is null || JSON.Type == JTokenType.Null)
+                return true;
+
+            if (JSON.Type != JTokenType.String)
+            {
+                Error = $"'{Where}' is a party id such as \"DE*GEF\".";
+                return false;
+            }
+
+            var text = JSON.Value<String>()!.Trim().ToUpperInvariant();
+
+            if (text.Length == 0)
+                return true;
+
+            if (!IsPartyId(text))
+            {
+                Error = $"'{Where}' is a party id such as \"DE*GEF\": two letters of its country, '*' and three letters or digits - not \"{text}\".";
+                return false;
+            }
+
+            PartyId = text;
+            return true;
+
+        }
+
+        /// <summary>
+        /// Whether the given text, in capitals, is a party id: "DE*GEF".
+        /// </summary>
+        public static Boolean IsPartyId(String Text)
+
+            => Text.Length == 6 &&
+               Char.IsAsciiLetterUpper(Text[0]) &&
+               Char.IsAsciiLetterUpper(Text[1]) &&
+               Text[2] == '*' &&
+               Text[3..].All(character => Char.IsAsciiLetterUpper(character) || Char.IsAsciiDigit(character));
+
+        #endregion
+
+        #region (static) TryParseCountry(JSON, Where, out Country, out Error)
+
+        /// <summary>
+        /// A country, ISO 3166-1 alpha-2: two letters, written in capitals
+        /// whatever case they were typed in. Absent, null and blank come back
+        /// as null.
+        /// </summary>
+        /// <param name="JSON">What the file or a request says.</param>
+        /// <param name="Where">Where it says it, for the error.</param>
+        /// <param name="Country">The country, or null.</param>
+        /// <param name="Error">What is wrong with it.</param>
+        public static Boolean TryParseCountry(JToken?                           JSON,
+                                              String                            Where,
+                                              out String?                       Country,
+                                              [NotNullWhen(false)] out String?  Error)
+        {
+
+            Country  = null;
+            Error    = null;
+
+            if (JSON is null || JSON.Type == JTokenType.Null)
+                return true;
+
+            var text = JSON.Type == JTokenType.String
+                           ? JSON.Value<String>()!.Trim().ToUpperInvariant()
+                           : null;
+
+            if (text?.Length == 0)
+                return true;
+
+            if (text is null || text.Length != 2 || !text.All(Char.IsAsciiLetterUpper))
+            {
+                Error = $"'{Where}' is a country as ISO 3166-1 writes it, two letters such as \"DE\".";
+                return false;
+            }
+
+            Country = text;
             return true;
 
         }
@@ -285,6 +426,12 @@ namespace cloud.charging.open.ChargingStation.Configuration
             if (OfflineCards is not null)
                 json.Add("offlineCards", OfflineCards);
 
+            if (PartyId is not null)
+                json.Add("partyId", PartyId);
+
+            if (Country is not null)
+                json.Add("country", Country);
+
             return json;
 
         }
@@ -297,7 +444,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             => IsEmpty
                    ? "no operator configured"
-                   : $"{Name ?? "unnamed operator"}{(EMPs is null ? "" : $", {EMPs.Count} provider(s)")}";
+                   : $"{Name ?? "unnamed operator"}{(PartyId is null ? "" : $" ({PartyId})")}{(EMPs is null ? "" : $", {EMPs.Count} provider(s)")}";
 
         #endregion
 

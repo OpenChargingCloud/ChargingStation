@@ -46,6 +46,86 @@ namespace cloud.charging.open.ChargingStation.Transactions
 
 
     /// <summary>
+    /// The charging ticket a transaction was started on, and the evidence of
+    /// it (white paper "Charging Tickets", sections 10.8 and 10.11): the
+    /// ticket and the start request as the phone sent them, the challenge the
+    /// station gave for it, the EMSP that promised to pay, and the limits the
+    /// station held the charge to.
+    /// </summary>
+    /// <remarks>
+    /// The ticket and the start request are the bytes as they came, and are
+    /// kept as Base64: they are what proves that the EMSP promised to pay and
+    /// that the holder asked for this start at this EVSE, and a signature
+    /// holds only over the bytes it was made over.
+    /// </remarks>
+    /// <param name="EMSP">The EMSP of the ticket, as its party: "DE*GDF".</param>
+    /// <param name="Ticket">The ticket, the COSE_Sign as it came, Base64.</param>
+    /// <param name="StartRequest">The start request, the COSE_Sign as it came, Base64.</param>
+    /// <param name="Challenge">The challenge the station gave for it, Base64.</param>
+    /// <param name="KW">The most power the charge was held to, in kW, or null.</param>
+    /// <param name="Minutes">The longest time it was held to, in minutes, or null.</param>
+    /// <param name="KWh">The most energy it was held to, in kWh, or null.</param>
+    public sealed record TransactionTicket(String    EMSP,
+                                           String    Ticket,
+                                           String    StartRequest,
+                                           String    Challenge,
+                                           Decimal?  KW        = null,
+                                           UInt32?   Minutes   = null,
+                                           Decimal?  KWh       = null)
+    {
+
+        #region ToJSON() / TryParse(JSON)
+
+        public JObject ToJSON()
+        {
+
+            var json = new JObject(
+                           new JProperty("emsp",          EMSP),
+                           new JProperty("ticket",        Ticket),
+                           new JProperty("startRequest",  StartRequest),
+                           new JProperty("challenge",     Challenge)
+                       );
+
+            if (KW      is Decimal kW)      json["kW"]      = kW;
+            if (Minutes is UInt32  minutes) json["minutes"] = minutes;
+            if (KWh     is Decimal kWh)     json["kWh"]     = kWh;
+
+            return json;
+
+        }
+
+        /// <summary>
+        /// One read back from disk or from a queued message, or null where it
+        /// says nothing usable.
+        /// </summary>
+        public static TransactionTicket? TryParse(JToken? JSON)
+        {
+
+            if (JSON is not JObject json                                          ||
+                json["emsp"]?.        Value<String>() is not String emsp          ||
+                json["ticket"]?.      Value<String>() is not String ticket        ||
+                json["startRequest"]?.Value<String>() is not String startRequest  ||
+                json["challenge"]?.   Value<String>() is not String challenge)
+                return null;
+
+            return new TransactionTicket(
+                       emsp,
+                       ticket,
+                       startRequest,
+                       challenge,
+                       json["kW"]?.     Type is JTokenType.Float or JTokenType.Integer ? json["kW"]!. AsDecimal()       : null,
+                       json["minutes"]?.Type == JTokenType.Integer                     ? json["minutes"]!.Value<UInt32>() : null,
+                       json["kWh"]?.    Type is JTokenType.Float or JTokenType.Integer ? json["kWh"]!.AsDecimal()       : null
+                   );
+
+        }
+
+        #endregion
+
+    }
+
+
+    /// <summary>
     /// A charging session as this station tells its back end of it over OCPP:
     /// where and by whom it was started, what the meter said, whose it is, and
     /// what was counted for each back end told of it.
@@ -68,11 +148,13 @@ namespace cloud.charging.open.ChargingStation.Transactions
     /// <param name="Owner">The peer whose transaction it is, or null where this station had no back end then.</param>
     /// <param name="Peers">What was counted for each back end told of it, by peer.</param>
     /// <param name="StoppedAt">When it ended.</param>
-    /// <param name="StopReason">Why it ended: Local, Removed, ImmediateReset, PowerLoss, Remote.</param>
+    /// <param name="StopReason">Why it ended: Local, Removed, ImmediateReset, PowerLoss, Remote, EnergyLimitReached, TimeLimitReached.</param>
     /// <param name="MeterStop_Wh">What the meter said when it ended, in Wh.</param>
     /// <param name="EndQueued">Whether its end was queued.</param>
     /// <param name="SignedSession">The session its meter signs, where it signs one: its document goes with the end.</param>
     /// <param name="RemoteStartId">The id the CSMS gave the start, where a RequestStartTransaction started it: told back with it in OCPP 2.1.</param>
+    /// <param name="Ticket">The charging ticket it was started on, with its evidence, where it was: told with its start in OCPP 2.1.</param>
+    /// <param name="Offline">Whether this station reached no back end when it began, where that was noted: the "offline" of its start in OCPP 2.1.</param>
     public sealed record StationTransaction(String                                        Id,
                                             Byte                                          EVSE,
                                             Byte                                          Connector,
@@ -88,7 +170,9 @@ namespace cloud.charging.open.ChargingStation.Transactions
                                             Decimal?                                      MeterStop_Wh   = null,
                                             Boolean                                       EndQueued      = false,
                                             String?                                       SignedSession  = null,
-                                            UInt64?                                       RemoteStartId  = null)
+                                            UInt64?                                       RemoteStartId  = null,
+                                            TransactionTicket?                            Ticket         = null,
+                                            Boolean?                                      Offline        = null)
     {
 
         #region Properties
@@ -166,6 +250,10 @@ namespace cloud.charging.open.ChargingStation.Transactions
             Add("meterStop_Wh",  MeterStop_Wh);
             Add("signedSession", SignedSession);
             Add("remoteStartId", RemoteStartId);
+            Add("offline",       Offline);
+
+            if (Ticket is not null)
+                json["ticket"] = Ticket.ToJSON();
 
             if (EndQueued)
                 json["endQueued"] = true;
@@ -217,7 +305,9 @@ namespace cloud.charging.open.ChargingStation.Transactions
                        Amount(JSON["meterStop_Wh"]),
                        JSON["endQueued"]?.Type == JTokenType.Boolean && JSON["endQueued"]!.Value<Boolean>(),
                        JSON["signedSession"]?.Value<String>(),
-                       JSON["remoteStartId"]?.Type == JTokenType.Integer ? JSON["remoteStartId"]!.Value<UInt64>() : null
+                       JSON["remoteStartId"]?.Type == JTokenType.Integer ? JSON["remoteStartId"]!.Value<UInt64>() : null,
+                       TransactionTicket.TryParse(JSON["ticket"]),
+                       JSON["offline"]?.Type == JTokenType.Boolean ? JSON["offline"]!.Value<Boolean>() : null
                    );
 
         }

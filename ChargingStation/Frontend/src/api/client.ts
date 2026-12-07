@@ -31,12 +31,13 @@ export * from '@ocpp/api/connections';
 
 /**
  * What a role may be allowed to touch on this charging station: the node's
- * resources, and the station's sixteen - see StationAccess.
+ * resources, and the station's eighteen - see StationAccess.
  */
 export type Resource = NodeResource
                      | 'evses' | 'rfid' | 'availability' | 'power' | 'calibration'
                      | 'display' | 'session' | 'connections' | 'v2g' | 'meters' | 'providers'
-                     | 'nameplate' | 'commissioning' | 'unlock' | 'monitoring' | 'authorization';
+                     | 'nameplate' | 'commissioning' | 'unlock' | 'monitoring' | 'authorization'
+                     | 'tickets' | 'operator';
 
 /** What somebody signed in to this station may do: an operation on a resource, written "dns:edit". */
 export type Permission = `${Resource}:${Operation}`;
@@ -108,6 +109,8 @@ export interface EVSE {
     physicalReference:  string | null;
     meterType:          string | null;
     meterSerialNumber:  string | null;
+    /** Its id in the roaming networks, e.g. "DE*GEF*E2*1": what a charging ticket names it by. */
+    evseId:             string | null;
 }
 
 /** Where a SunSpec meter is read: a host, Modbus/TLS's port 802 and unit 1 by default. */
@@ -257,6 +260,81 @@ export interface MeterValuesConfiguration {
 export interface MeterValuesUpdate {
     interval?:    number;
     measurands?:  string[];
+}
+
+/** What a charge on a ticket may take at the most: each limit optional. */
+export interface TicketLimits {
+    kW?:       number;
+    minutes?:  number;
+    kWh?:      number;
+}
+
+/**
+ * What the operator takes of an EMSP's charging tickets at the most, when the
+ * station starts a charge on one by itself: by EMSP, as its party ("DE*GDF"),
+ * and "*" for every EMSP without an entry of its own - the "tickets" section.
+ */
+export interface TicketsConfiguration {
+    limits:      Record<string, TicketLimits>;
+    maxKW:       number;
+    maxMinutes:  number;
+    maxKWh:      number;
+    file:        string;
+}
+
+/** A ticket issuer of an EMSP the station holds, as its CSMS gave it. */
+export interface TicketIssuerState {
+    algorithm:  string;
+    /** The SHA-256 of its certificate, hex. */
+    kid:        string;
+    notAfter:   string;
+    /** Whether its certificate is not over now. */
+    valid:      boolean;
+}
+
+/** The status list of an EMSP the station holds: when it was signed, until when it is believed. */
+export interface TicketStatusListState {
+    iat:      string;
+    exp:      string;
+    /** How many tickets are taken back on it. */
+    revoked:  number;
+    /** Whether it is over now - then no ticket of that EMSP is started by the station itself. */
+    over:     boolean;
+}
+
+/** What the station holds of one EMSP. */
+export interface TicketEMSP {
+    emsp:        string;
+    issuers:     TicketIssuerState[];
+    statusList:  TicketStatusListState | null;
+}
+
+/** Who the station is to a ticket: the operator's party and country, the id of each EVSE. */
+export interface TicketIdentity {
+    partyId:   string | null;
+    country:   string | null;
+    evses:     { id: number; evseId: string | null; powerTypes: string[] }[];
+    /** Whether it says enough to start a charge on a ticket by itself. */
+    complete:  boolean;
+    /** Why not, where not. */
+    why:       string | null;
+}
+
+/**
+ * What the station holds of the EMSPs' charging tickets, to start a charge on
+ * one by itself (white paper "Charging Tickets", section 10).
+ */
+export interface Tickets {
+    /** What time it is to a ticket: the station's clock, never before the floor. */
+    now:         string;
+    /** The latest "iat" of any status list the station ever took; null for none. */
+    clockFloor:  string | null;
+    /** How many of the tickets it started on are not over yet. */
+    startedOn:   number;
+    identity:    TicketIdentity;
+    limits:      Record<string, TicketLimits>;
+    emsps:       TicketEMSP[];
+    file:        string;
 }
 
 export interface MetersConfiguration {
@@ -711,6 +789,59 @@ export interface NameplateConfiguration {
     file:             string;
 }
 
+/**
+ * A logo as the operator page shows it: the file put up over SFTP, which wins,
+ * or else what the configuration file says - a URL, or a picture held in it.
+ */
+export interface LogoState {
+    /** The file's name over SFTP, e.g. "operator.svg"; null for none. */
+    file:      string | null;
+    /** The URL the configuration file names; null for none, or for a picture held in it. */
+    url:       string | null;
+    /** Whether the configuration file holds the picture itself, as a data: URI. */
+    embedded:  boolean;
+}
+
+/** An e-mobility provider the station knows, as the configuration file says it. */
+export interface ProviderState {
+    id:             string;
+    name:           string;
+    /** The starts of the UIDs of its cards. */
+    tokenPrefixes:  string[];
+    logo:           LogoState;
+}
+
+/**
+ * Who runs the station - the "operator" section: its name, the language of
+ * the display, its party id and country, changed on the Operator page; its
+ * logo, its providers and what becomes of a card while the back end cannot be
+ * asked, only shown there.
+ */
+export interface OperatorConfiguration {
+    name:          string | null;
+    language:      string | null;
+    /** Its party in the roaming networks, e.g. "DE*GEF": who the station is to a charging ticket. */
+    partyId:       string | null;
+    /** The country the station stands in, two letters, e.g. "DE". */
+    country:       string | null;
+    logo:          LogoState;
+    emps:          ProviderState[];
+    /** "deny" or "allow". */
+    offlineCards:  string;
+    /** Whether the station starts a charge on a ticket by itself with what it says, and why not. */
+    tickets:       { complete: boolean; why: string | null };
+    limits:        { name: number; language: number };
+    file:          string;
+}
+
+/** What a PUT to the operator carries: the fields given change, null takes one away. */
+export interface OperatorUpdate {
+    name?:      string | null;
+    language?:  string | null;
+    partyId?:   string | null;
+    country?:   string | null;
+}
+
 /** What a PUT to the nameplate carries: the whole section, a null being the default. */
 export interface NameplateUpdate {
     id:               string | null;
@@ -885,6 +1016,13 @@ export const api = {
         save:  (update: NameplateUpdate)   => request<NameplateConfiguration>('PUT', '/configuration/nameplate', update)
     },
 
+    /** Who runs the station - "operator:read", and "operator:edit" to change it. */
+    operator: {
+        get:   ()                          => request<OperatorConfiguration>('GET', '/configuration/operator'),
+        /** The fields given; taken at once. */
+        save:  (update: OperatorUpdate)    => request<OperatorConfiguration>('PUT', '/configuration/operator', update)
+    },
+
     signatures: {
         get:                ()                                              => request<Signatures>('GET',  '/configuration/signatures'),
         saveSettings:       (update: SignatureSettingsUpdate)               => request<Signatures>('PUT',  '/configuration/signatures/settings', update),
@@ -967,6 +1105,14 @@ export const api = {
     meterValues: {
         get:   ()                           => request<MeterValuesConfiguration>('GET', '/configuration/meterValues'),
         save:  (update: MeterValuesUpdate)  => request<MeterValuesConfiguration>('PUT', '/configuration/meterValues', update)
+    },
+
+    /** The charging tickets the station starts on by itself - "tickets:read", and "tickets:edit" for the limits. */
+    tickets: {
+        get:         ()                                       => request<Tickets>('GET', '/tickets'),
+        limits:      ()                                       => request<TicketsConfiguration>('GET', '/configuration/tickets'),
+        /** All of them at once; an EMSP left out has no limits of its own any more. */
+        saveLimits:  (limits: Record<string, TicketLimits>)   => request<TicketsConfiguration>('PUT', '/configuration/tickets', { limits })
     },
 
     // The credentials and the connections - api.authentications and

@@ -145,6 +145,13 @@ namespace cloud.charging.open.ChargingStation
             AddHandler(HTTPPath.Root + "v1/configuration/meterValues", GetMeterValuesConfiguration, HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/meterValues", PutMeterValuesConfiguration, HTTPMethod.PUT);
 
+            AddHandler(HTTPPath.Root + "v1/configuration/tickets",    GetTicketsConfiguration,      HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/tickets",    PutTicketsConfiguration,      HTTPMethod.PUT);
+            AddHandler(HTTPPath.Root + "v1/tickets",                  GetTickets,                   HTTPMethod.GET);
+
+            AddHandler(HTTPPath.Root + "v1/configuration/operator",   GetOperatorConfiguration,     HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/operator",   PutOperatorConfiguration,     HTTPMethod.PUT);
+
             AddHandler(HTTPPath.Root + "v1/configuration/display",    GetDisplayConfiguration,      HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/display",    PutDisplayConfiguration,      HTTPMethod.PUT);
 
@@ -1115,6 +1122,118 @@ namespace cloud.charging.open.ChargingStation
 
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK, Station.MeterValuesJSON())
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetTicketsConfiguration(Request) / PutTicketsConfiguration(Request) / GetTickets(Request)
+
+        /// <summary>
+        /// GET /api/v1/configuration/tickets: what the operator takes of an
+        /// EMSP's charging tickets at the most, by EMSP and "*" for every other
+        /// one, and how much may be said.
+        /// </summary>
+        private Task<HTTPResponse> GetTicketsConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(StationAccess.Tickets), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.TicketsConfigurationJSON())
+                   );
+
+        }
+
+        /// <summary>
+        /// PUT /api/v1/configuration/tickets with {"limits": {"*": {"kW": 22,
+        /// "minutes": 120, "kWh": 40}, "DE*GDF": {"kWh": 20}}}: all of them at
+        /// once, null for none.
+        /// </summary>
+        private Task<HTTPResponse> PutTicketsConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(StationAccess.Tickets), true, out _, out var refused))
+                return Task.FromResult(refused);
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return Task.FromResult(errorResponse);
+
+            if (!Station.TryUpdateTickets(json, out var error, out var notSaved))
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.TicketsConfigurationJSON())
+                   );
+
+        }
+
+        /// <summary>
+        /// GET /api/v1/tickets: what this station holds of the EMSPs' charging
+        /// tickets - the ticket issuers and the status list of each, its clock
+        /// floor, the tickets it started on -, what it takes of each at the
+        /// most, and whether who it is is said well enough to start on any.
+        /// </summary>
+        private Task<HTTPResponse> GetTickets(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(StationAccess.Tickets), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.TicketsJSON())
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetOperatorConfiguration(Request) / PutOperatorConfiguration(Request)
+
+        /// <summary>
+        /// GET /api/v1/configuration/operator: who runs this station - its
+        /// name, the language of the display, its party id and country -, its
+        /// logo and the e-mobility providers it knows, and whether it starts a
+        /// charge on a ticket by itself with what it says.
+        /// </summary>
+        private Task<HTTPResponse> GetOperatorConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(StationAccess.Operator), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.OperatorConfigurationJSON())
+                   );
+
+        }
+
+        /// <summary>
+        /// PUT /api/v1/configuration/operator with {"name", "language",
+        /// "partyId", "country"}: those given changed, null or "" taking one
+        /// away, the others left as they are - and taken at once.
+        /// </summary>
+        /// <remarks>
+        /// The operator's - see StationAccess.Operator. The logo, the providers
+        /// and "offlineCards" are refused with 400, because they are not
+        /// changed here.
+        /// </remarks>
+        private Task<HTTPResponse> PutOperatorConfiguration(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(StationAccess.Operator), true, out _, out var refused))
+                return Task.FromResult(refused);
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return Task.FromResult(errorResponse);
+
+            if (!Station.TryUpdateOperator(json, out var error, out var notSaved))
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.OperatorConfigurationJSON())
                    );
 
         }

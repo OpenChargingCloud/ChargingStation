@@ -58,13 +58,14 @@ namespace cloud.charging.open.ChargingStation.Tests
             var permissions  = me["permissions"]?.Values<String>().ToArray() ?? [];
 
             // Every operation on every resource, spelled out: the node's twelve
-            // and the station's sixteen - what a page asks "dns:edit" of, rather
+            // and the station's eighteen - what a page asks "dns:edit" of, rather
             // than having to know that "*" means that too.
             var resources = new[] { "configuration", "dns", "nts", "certificates", "ssh", "log",
                                     "node", "reset", "reset-immediate", "state", "firmware", "signatures",
                                     "evses", "rfid", "availability", "power", "calibration",
                                     "display", "session", "connections", "v2g", "meters",
-                                    "providers", "nameplate", "commissioning", "unlock", "monitoring", "authorization" };
+                                    "providers", "nameplate", "commissioning", "unlock", "monitoring", "authorization",
+                                    "tickets", "operator" };
 
             Assert.Multiple(() => {
                 Assert.That(roles,       Is.EquivalentTo(new[] { "systemadmin" }));

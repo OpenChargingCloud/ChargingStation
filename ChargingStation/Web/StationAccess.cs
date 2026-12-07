@@ -222,11 +222,45 @@ namespace cloud.charging.open.ChargingStation.Web
         public const String  Authorization = "authorization";
 
         /// <summary>
+        /// The charging tickets this station starts on by itself: read, the
+        /// ticket issuers and the status lists it holds of each EMSP, whether
+        /// it starts any and what it takes of each EMSP at the most; edited,
+        /// what it takes at the most - and, over OCPP, the issuers and the
+        /// status lists a CSMS gives it (SetTicketIssuers, SetTicketStatus).
+        /// </summary>
+        /// <remarks>
+        /// Its own resource rather than a part of the sessions or of the local
+        /// authorization list, because it decides who charges here while
+        /// nobody can be asked: whose tickets are believed, and for how much
+        /// (white paper "Charging Tickets", section 10).
+        /// </remarks>
+        public const String  Tickets       = "tickets";
+
+        /// <summary>
+        /// Who runs this station, the "operator" section: read, all of it;
+        /// edited, its name and the language the display speaks, and who it is
+        /// in the roaming networks - its party id and the country the station
+        /// stands in.
+        /// </summary>
+        /// <remarks>
+        /// Its own resource rather than a part of the display or of the
+        /// providers, because the party id is who this station is to a
+        /// charging ticket - a ticket that charges with some CPOs alone is held
+        /// to it (white paper "Charging Tickets", section 10.5) -, and that is
+        /// a statement of its own. Nor the nameplate's: that says what the
+        /// equipment is, and this who runs it, which the operator knows and
+        /// says. The operator's logo stays with the providers' logos, a file
+        /// over SFTP; the providers themselves are the configuration file's.
+        /// </remarks>
+        public const String  Operator      = "operator";
+
+        /// <summary>
         /// All of them, in the order a role in the file is checked against.
         /// </summary>
         public static readonly IReadOnlyList<String>  Resources = [ EVSEs, RFID, Availability, Power, Calibration,
                                                                     Display, Session, Connections, V2G, Meters, Providers,
-                                                                    Nameplate, Commissioning, Unlock, Monitoring, Authorization ];
+                                                                    Nameplate, Commissioning, Unlock, Monitoring, Authorization,
+                                                                    Tickets, Operator ];
 
         #endregion
 
@@ -243,8 +277,11 @@ namespace cloud.charging.open.ChargingStation.Web
         /// stuck cable and updates the firmware - where the station is
         /// metrologically relevant, a firmware update needs the installer's
         /// "calibration:edit" too. It says how much of the station is
-        /// monitored, and reads what is; and it sends the local authorization
-        /// list and clears the authorization cache. It makes the keys the
+        /// monitored, and reads what is; it sends the local authorization
+        /// list and clears the authorization cache, and says what the station
+        /// takes of each EMSP's charging tickets at the most - and who runs it:
+        /// its name, the language of the display, its party id and the
+        /// country the station stands in. It makes the keys the
         /// station connects with, sends their signing requests to the CSMS and
         /// brings the certificates that come back for them by hand - and
         /// is not let at the certificate store beyond that: which roots
@@ -272,8 +309,10 @@ namespace cloud.charging.open.ChargingStation.Web
                                                          Permission.Edit(NodeResources.Firmware),
                                                          Permission.Run (Unlock),
                                                          Permission.Edit(Monitoring),
-                                                         Permission.Edit(Authorization) ],
-                                                       "runs the station: its network, its connections and the keys it connects with, what is in service, the display, the providers' logos, the sessions, restarts, the firmware, the monitoring and the local authorization list");
+                                                         Permission.Edit(Authorization),
+                                                         Permission.Edit(Tickets),
+                                                         Permission.Edit(Operator) ],
+                                                       "runs the station: its network, its connections and the keys it connects with, what is in service, the display, the providers' logos, the sessions, restarts, the firmware, the monitoring, the local authorization list, the charging tickets it starts on by itself and who runs it - its name, language, party id and country");
 
         /// <summary>
         /// Whoever commissions this charging station: everything the operator

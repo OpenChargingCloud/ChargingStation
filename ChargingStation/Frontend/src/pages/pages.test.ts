@@ -9,6 +9,6 @@ import { everyPageIn } from '@node/../test/pages.ts';
 
 
 everyPageIn(new URL('./', import.meta.url), {
-    withForms: [ 'calibration.ts', 'display.ts', 'meters.ts', 'nameplate.ts', 'power.ts',
-                 'rfid.ts', 'signerRoles.ts', 'v2g.ts' ]
+    withForms: [ 'calibration.ts', 'display.ts', 'meters.ts', 'nameplate.ts', 'operator.ts', 'power.ts',
+                 'rfid.ts', 'signerRoles.ts', 'tickets.ts', 'v2g.ts' ]
 });

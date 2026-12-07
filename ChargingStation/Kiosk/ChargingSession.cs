@@ -60,7 +60,14 @@ namespace cloud.charging.open.ChargingStation.Kiosk
         /// An app on a phone in the station's own network, over the local app
         /// server: a card's UID, held up by the app rather than by the card.
         /// </summary>
-        LocalApp
+        LocalApp,
+
+        /// <summary>
+        /// A charging ticket of an EMSP, handed over by a phone at the station
+        /// and decided on by the station itself (white paper "Charging
+        /// Tickets", section 10): the ticket's id is the token.
+        /// </summary>
+        ChargingTicket
 
     }
 
@@ -150,6 +157,13 @@ namespace cloud.charging.open.ChargingStation.Kiosk
         /// </remarks>
         private String?  LocalAppSessionId  { get; init; }
 
+        /// <summary>
+        /// The most this session may draw, in kW, whatever its EVSE could
+        /// deliver - the power a charging ticket was held to -, or null where
+        /// only its EVSE limits it.
+        /// </summary>
+        public Decimal?  MaxPower_kW        { get; init; }
+
         #endregion
 
         #region (static) ForLocalApp(EVSEId, TokenUID, Provider, StartedAt, SessionId)
@@ -213,6 +227,9 @@ namespace cloud.charging.open.ChargingStation.Kiosk
         /// Worked out from the clock rather than counted up by a timer, so that
         /// two browsers looking at the same station see the same figure and a
         /// station that was asleep does not come back with a stale one.
+        ///
+        /// Never more than <see cref="MaxPower_kW"/>, where the session has
+        /// one: the limit of its cable is then the lower of the two.
         /// </remarks>
         public Decimal SimulatedPower_kW(DateTimeOffset  Now,
                                          Decimal         Limit_kW)
@@ -227,9 +244,58 @@ namespace cloud.charging.open.ChargingStation.Kiosk
                             ? 1.0
                             : running.TotalSeconds / RampUpTime.TotalSeconds;
 
-            return Math.Round(Limit_kW * share.AsDecimal(), 1);
+            return Math.Round(CappedAt(Limit_kW) * share.AsDecimal(), 1);
 
         }
+
+        #endregion
+
+        #region SimulatedEnergy_kWh(Now, Limit_kW)
+
+        /// <summary>
+        /// What this session would have drawn by now, in kWh, if anything were
+        /// measuring: the power of <see cref="SimulatedPower_kW"/> over the
+        /// time it ran - its ramp, and the limit of its cable after it.
+        /// </summary>
+        /// <remarks>
+        /// Simulated, as that power is, and worked out from the clock for the
+        /// same reasons. What a charging ticket's energy is held to where no
+        /// meter is read at its EVSE.
+        /// </remarks>
+        public Decimal SimulatedEnergy_kWh(DateTimeOffset  Now,
+                                           Decimal         Limit_kW)
+        {
+
+            var running = Now - StartedAt;
+
+            if (running <= TimeSpan.Zero)
+                return 0;
+
+            var ramp     = RampUpTime.TotalSeconds;
+            var seconds  = running.TotalSeconds;
+
+            // The ramp is a straight line from nothing to the limit: half of
+            // the limit over its length, and the whole limit after it.
+            var fullPowerSeconds = seconds >= ramp
+                                       ? seconds - ramp / 2
+                                       : seconds * seconds / (2 * ramp);
+
+            return CappedAt(Limit_kW) * fullPowerSeconds.AsDecimal() / 3600m;
+
+        }
+
+        #endregion
+
+        #region (private) CappedAt(Limit_kW)
+
+        /// <summary>
+        /// The limit of the cable, and never more than the session's own.
+        /// </summary>
+        private Decimal CappedAt(Decimal Limit_kW)
+
+            => MaxPower_kW is Decimal max && max < Limit_kW
+                   ? max
+                   : Limit_kW;
 
         #endregion
 

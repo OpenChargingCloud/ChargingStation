@@ -30,8 +30,9 @@ using cloud.charging.open.chargy.Formats.OCMF;
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Meters;
+using cloud.charging.open.ChargingStation.Transactions;
 
-using I18NDictionary       = cloud.charging.open.chargy.I18NDictionary;
+using I18NDictionary      = cloud.charging.open.chargy.I18NDictionary;
 using VerificationResult   = cloud.charging.open.chargy.VerificationResult;
 
 #endregion
@@ -107,14 +108,18 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         /// <param name="EVSEId">The EVSE.</param>
         /// <param name="RemoteStartId">The id the CSMS gave the start, where it started it.</param>
-        private void SessionBegan(Byte     EVSEId,
-                                  UInt64?  RemoteStartId   = null)
+        /// <param name="Ticket">The charging ticket it was started on, and the evidence of it, where it was.</param>
+        /// <param name="Offline">Whether this station reached no back end when it began, where that is told.</param>
+        private void SessionBegan(Byte                EVSEId,
+                                  UInt64?             RemoteStartId   = null,
+                                  TransactionTicket?  Ticket          = null,
+                                  Boolean?            Offline         = null)
         {
 
             if (!sessions.TryGetValue(EVSEId, out var session))
                 return;
 
-            TransactionBegan(EVSEId, session, BeginSigning(EVSEId, session), RemoteStartId);
+            TransactionBegan(EVSEId, session, BeginSigning(EVSEId, session), RemoteStartId, Ticket, Offline);
 
         }
 
@@ -195,11 +200,13 @@ namespace cloud.charging.open.ChargingStation
         private static (String? Type, String? Identification) IdentificationOf(ChargingSession Session)
 
             => Session.Method switch {
-                   AuthorizationMethod.RFID      when Session.TokenUID is not null  => ("ISO14443", Session.TokenUID),
-                   AuthorizationMethod.LocalApp  when Session.TokenUID is not null  => ("ISO14443", Session.TokenUID),
-                   AuthorizationMethod.PnC       when Session.TokenUID is not null  => ("EMAID",    Session.TokenUID),
-                   AuthorizationMethod.Remote    when Session.TokenUID is not null  => ("CENTRAL",  Session.TokenUID),
-                   _                                                                => (null,       null)
+                   AuthorizationMethod.RFID            when Session.TokenUID is not null  => ("ISO14443", Session.TokenUID),
+                   AuthorizationMethod.LocalApp        when Session.TokenUID is not null  => ("ISO14443", Session.TokenUID),
+                   AuthorizationMethod.PnC             when Session.TokenUID is not null  => ("EMAID",    Session.TokenUID),
+                   AuthorizationMethod.Remote          when Session.TokenUID is not null  => ("CENTRAL",  Session.TokenUID),
+                   // The ticket's id: issued by the EMSP, in no format OCMF knows.
+                   AuthorizationMethod.ChargingTicket  when Session.TokenUID is not null  => ("CENTRAL",  Session.TokenUID),
+                   _                                                                      => (null,       null)
                };
 
         #endregion

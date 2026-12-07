@@ -53,13 +53,15 @@ namespace cloud.charging.open.ChargingStation.EVSEs
     /// <param name="PhysicalReference">What is written on it, e.g. "A" - the label somebody reads off the housing.</param>
     /// <param name="MeterType">The energy meter built into it, if any.</param>
     /// <param name="MeterSerialNumber">That meter's serial number.</param>
+    /// <param name="EVSEId">Its id as the roaming networks name it, e.g. "DE*GEF*E2*1" - what a charging ticket and a start request name it by.</param>
     public sealed record EVSEConfig(Byte                            Id,
                                     IReadOnlyList<ConnectorConfig>  Connectors,
                                     Decimal                         MaxPower_kW,
                                     Boolean                         Operative           = true,
                                     String?                         PhysicalReference   = null,
                                     String?                         MeterType           = null,
-                                    String?                         MeterSerialNumber   = null)
+                                    String?                         MeterSerialNumber   = null,
+                                    String?                         EVSEId              = null)
     {
 
         #region Data
@@ -86,6 +88,12 @@ namespace cloud.charging.open.ChargingStation.EVSEs
         /// somebody meant.
         /// </remarks>
         public const Int32    MaxConnectorTypeLength = 50;
+
+        /// <summary>
+        /// The longest an EVSE's id in the roaming networks may be written: as
+        /// long as OCPI's "evse_id".
+        /// </summary>
+        public const Int32    MaxEVSEIdLength  = 48;
 
         /// <summary>
         /// The connector types OCPP 2.1 names itself.
@@ -143,6 +151,17 @@ namespace cloud.charging.open.ChargingStation.EVSEs
 
             => Connectors.Where (connector => !connector.IsKnownType).
                           Select(connector =>  connector.Type);
+
+        /// <summary>
+        /// The OCPI power types of its connectors, each once - "DC",
+        /// "AC_3_PHASE", "AC_1_PHASE" -, leaving out a connector whose type
+        /// does not say it.
+        /// </summary>
+        public IReadOnlyList<String> PowerTypes
+
+            => [.. Connectors.Select(connector => connector.PowerType).
+                              OfType<String>().
+                              Distinct()];
 
         #endregion
 
@@ -274,6 +293,20 @@ namespace cloud.charging.open.ChargingStation.EVSEs
 
             #endregion
 
+            #region EVSEId
+
+            var evseId = Trimmed(json, "evseId");
+
+            if (evseId is not null &&
+                (evseId.Length > MaxEVSEIdLength || !evseId.All(character => character is > ' ' and <= '~')))
+            {
+                Error = $"EVSE {id}: 'evseId' is its id in the roaming networks, such as \"DE*GEF*E2*1\" - " +
+                        $"at most {MaxEVSEIdLength} characters, printable and without a blank.";
+                return false;
+            }
+
+            #endregion
+
             EVSE = new EVSEConfig(
                        (Byte) id.Value,
                        connectors,
@@ -281,7 +314,8 @@ namespace cloud.charging.open.ChargingStation.EVSEs
                        json.Value<Boolean?>("operative") ?? true,
                        Trimmed(json, "physicalReference"),
                        Trimmed(json, "meterType"),
-                       Trimmed(json, "meterSerialNumber")
+                       Trimmed(json, "meterSerialNumber"),
+                       evseId
                    );
 
             return true;
@@ -344,6 +378,17 @@ namespace cloud.charging.open.ChargingStation.EVSEs
 
             }
 
+            // Compared as a start request names them: without '*', '-' and
+            // blanks, in capitals - two that compare the same are one EVSE to
+            // a charging ticket.
+            if (parsed.Where  (evse => evse.EVSEId is not null).
+                       GroupBy(evse => EvenEVSEId(evse.EVSEId!)).
+                       FirstOrDefault(same => same.Count() > 1) is IGrouping<String, EVSEConfig> twice)
+            {
+                Error = $"The EVSEs {String.Join(" and ", twice.Select(evse => evse.Id))} have the same 'evseId' '{twice.First().EVSEId}'; each EVSE has an id of its own.";
+                return false;
+            }
+
             EVSEs = [.. parsed.OrderBy(evse => evse.Id)];
             return true;
 
@@ -386,6 +431,7 @@ namespace cloud.charging.open.ChargingStation.EVSEs
         public Boolean SameHardwareAs(EVSEConfig Other)
 
             => Id                 == Other.Id                &&
+               EVSEId             == Other.EVSEId            &&
                PhysicalReference  == Other.PhysicalReference &&
                MeterType          == Other.MeterType         &&
                MeterSerialNumber  == Other.MeterSerialNumber &&
@@ -441,8 +487,22 @@ namespace cloud.charging.open.ChargingStation.EVSEs
                    new JProperty("operative",          Operative),
                    new JProperty("physicalReference",  PhysicalReference),
                    new JProperty("meterType",          MeterType),
-                   new JProperty("meterSerialNumber",  MeterSerialNumber)
+                   new JProperty("meterSerialNumber",  MeterSerialNumber),
+                   new JProperty("evseId",             EVSEId)
                );
+
+        #endregion
+
+        #region (static) EvenEVSEId(EVSEId)
+
+        /// <summary>
+        /// An EVSE's id as two of them are compared: without '*', '-' and
+        /// blanks, in capitals - as a station offline compares its own EVSEs
+        /// with the one a start request names.
+        /// </summary>
+        public static String EvenEVSEId(String EVSEId)
+
+            => EVSEId.Replace("*", "").Replace("-", "").Replace(" ", "").ToUpperInvariant();
 
         #endregion
 
