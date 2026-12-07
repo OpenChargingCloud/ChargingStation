@@ -845,6 +845,92 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region ADeletionOfARootDuringARequestOfTheCSMSDoesNotAskOverItsConnection(Version)
+
+        /// <summary>
+        /// Section 7.2, as for a SetVariables: a DeleteCertificate of a root for
+        /// the name servers makes a dry run as well - whether the names of the
+        /// CSMS still resolve without it -, and while the station answers the
+        /// request, it reads nothing more from that connection. So the dry run
+        /// does not ask a name server over that connection, and the deletion is
+        /// answered at once rather than after the ten seconds of the dry run.
+        /// </summary>
+        /// <remarks>
+        /// As above, the never dialled second connection is made by a name that
+        /// only the resolver of the CSMS knows, and the name server over OCPP is
+        /// the only one. Nothing resolves without it, now as without the root,
+        /// so the root goes.
+        /// </remarks>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ADeletionOfARootDuringARequestOfTheCSMSDoesNotAskOverItsConnection(String Version)
+        {
+
+            var port = await ANameServer("csms.station.internal. 300 IN A 127.0.0.1");
+
+            if (Version == "2.1")
+                CSMS21();
+            else
+                CentralSystem16();
+
+            await AStation(Version,
+                           DNS:   $$"""{ "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ], "maxRetries": 0 }""",
+                           Host:  "csms.station.internal");
+
+            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("A local controller, not dialled"), URL.Parse("ws://lc1.station.internal:1/cs001"), "CSMS", false, null, null,
+                                                              out _, out var error, OCPPVersion: Version),
+                        Is.True, error);
+
+            Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                              { "servers": [ { "id": "csms", "transport": "OCPP", "ocpp": { "connection": "{{connection}}", "timeoutSeconds": 5 } } ],
+                                                                "maxRetries": 0 }
+                                                              """), out error),
+                        Is.True, error);
+
+            using var rootKey  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var rootRequest    = new CertificateRequest("CN=The name servers' CA", rootKey, HashAlgorithmName.SHA256);
+            rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            using var root     = rootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(365));
+
+            Assert.That(station.Certificates.Import(System.Text.Encoding.ASCII.GetBytes(root.ExportCertificatePem()),
+                                                    CertificateKind.TLSRoot, null, "The name servers' CA", [ "dns" ], out _, out error),
+                        Is.True, error);
+
+            var hashes   = CertificateHashes.Of(root);
+            var to       = SourceRouting.To(NetworkingNode_Id.Parse("cs001"));
+
+            var asked    = Requests().Length;
+            var watch    = Stopwatch.StartNew();
+
+            var status   = Version == "2.1"
+                               ? (await csms!.OCPP.OUT.DeleteCertificate(
+                                            new OCPPv2_1.CSMS.DeleteCertificateRequest(
+                                                to,
+                                                new OCPPv2_1.CertificateHashData(OCPPv2_1.HashAlgorithm.SHA256, hashes.IssuerNameHash, hashes.IssuerKeyHash, hashes.SerialNumber)
+                                            )
+                                        )).Status.ToString()
+                               : (await centralSystem!.OCPP.OUT.DeleteCertificate(
+                                            new OCPPv1_6.CS.DeleteCertificateRequest(
+                                                to,
+                                                new OCPPv1_6.CertificateHashData(OCPPv1_6.HashAlgorithms.SHA256, hashes.IssuerNameHash, hashes.IssuerKeyHash, hashes.SerialNumber)
+                                            )
+                                        )).Status.ToString();
+
+            watch.Stop();
+
+            Assert.Multiple(() => {
+                Assert.That(status,              Is.EqualTo("Accepted"));
+                Assert.That(watch.Elapsed,       Is.LessThan(TimeSpan.FromSeconds(5)),  "the dry run waited for the connection of the request");
+                Assert.That(Requests().Length,   Is.EqualTo(asked),                     "the dry run asked over the connection of the request");
+                Assert.That(station.Certificates.Entries.Any(entry => entry.Thumbprint == CertificateEntry.ThumbprintOf(root)),
+                                                 Is.False,                              "the root was not deleted");
+            });
+
+        }
+
+        #endregion
+
         #region T13_WhileTheConnectionIsDownTheCacheAnswers_StaleAnswersIncluded()
 
         /// <summary>
