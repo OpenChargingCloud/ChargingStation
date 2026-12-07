@@ -562,10 +562,23 @@ namespace cloud.charging.open.ChargingStation
         private Task<OCPPv2_1.CS.TriggerMessageResponse?> SignCertificateTrigger(OCPPv2_1.CSMS.TriggerMessageRequest Request)
         {
 
+            // The station key, which signs the challenge to an app (white
+            // paper "Charging Tickets", section 10.5) - see ChargingStation.StationKey.cs.
+            if (Request.RequestedMessage == OCPPv2_1.MessageTrigger.SignChargingTicketCertificate)
+            {
+
+                _ = Task.Run(() => AskForAStationKeyCertificate("its CSMS asked for it"));
+
+                return Task.FromResult<OCPPv2_1.CS.TriggerMessageResponse?>(
+                           new OCPPv2_1.CS.TriggerMessageResponse(Request, OCPPv2_1.TriggerMessageStatus.Accepted)
+                       );
+
+            }
+
             if (Request.RequestedMessage != OCPPv2_1.MessageTrigger.SignChargingStationCertificate)
                 return Task.FromResult<OCPPv2_1.CS.TriggerMessageResponse?>(
                            new OCPPv2_1.CS.TriggerMessageResponse(Request, OCPPv2_1.TriggerMessageStatus.Rejected,
-                                                                  new OCPPv2_1.StatusInfo("NotSupported", "This station has no key of its own a vehicle is shown: it asks for a ChargingStationCertificate only."))
+                                                                  new OCPPv2_1.StatusInfo("NotSupported", "This station has no key of its own a vehicle is shown: it asks for a ChargingStationCertificate and a ChargingTicketCertificate only."))
                        );
 
             if (ConnectionsShowingACertificate().Length == 0)
@@ -608,6 +621,16 @@ namespace cloud.charging.open.ChargingStation
                                                                  new OCPPv2_1.StatusInfo(ReasonCode, Why.Length > 1024 ? Why[..1024] : Why));
 
             }
+
+            // The certificate of the station key - see ChargingStation.StationKey.cs -,
+            // whatever requestId it carries: asked before an enrolled key's.
+            if (Request.CertificateType == OCPPv2_1.CertificateSigningUse.ChargingTicketCertificate)
+                return Task.FromResult<OCPPv2_1.CS.CertificateSignedResponse?>(
+                           StationKeyCertificateBrought(Request.CertificateChain, "OCPP 2.1", out var reasonCode, out var why)
+                               ? new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Accepted)
+                               : new OCPPv2_1.CS.CertificateSignedResponse(Request, OCPPv2_1.CertificateSignedStatus.Rejected,
+                                                                           new OCPPv2_1.StatusInfo(reasonCode!, why!.Length > 1024 ? why[..1024] : why))
+                       );
 
             // The certificate of a key a CSMS had this station make by
             // EnrollCertificate, other than its own - see ChargingStation.Enrollment.cs.

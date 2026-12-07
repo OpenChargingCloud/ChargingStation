@@ -134,12 +134,18 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// What a back end is told first of a station it accepted, and again
-        /// when it comes back: how each of its EVSEs stands.
+        /// when it comes back: how each of its EVSEs stands - and the
+        /// certificate of the station key is asked for where it is due.
         /// </summary>
         protected override void WhenAccepted(AWWCPNetworkingNode  Node,
                                              Registration         Registration)
+        {
 
-            => TellHowTheEVSEsStand(Node, Registration);
+            TellHowTheEVSEsStand(Node, Registration);
+
+            _ = CertifyStationKeyIfDue();
+
+        }
 
         #endregion
 

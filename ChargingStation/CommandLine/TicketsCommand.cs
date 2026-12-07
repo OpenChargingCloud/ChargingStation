@@ -41,8 +41,9 @@ namespace cloud.charging.open.ChargingStation.CommandLine
     /// </summary>
     /// <remarks>
     /// What the page of the tickets shows, at the permission it asks for:
-    /// "tickets:read" to see it, "tickets:edit" to change the limits. The
-    /// issuers and the status lists are the CSMS's to give, over OCPP 2.1.
+    /// "tickets:read" to see it, "tickets:edit" to change the limits, to make
+    /// a new station key and to ask the CSMS for its certificate. The issuers
+    /// and the status lists are the CSMS's to give, over OCPP 2.1.
     /// </remarks>
     public class TicketsCommand(StationCLI CLI) : ACLICommand<StationCLI>(CLI),
                                                    ICLICommand
@@ -58,7 +59,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
         /// <summary>
         /// How it is used.
         /// </summary>
-        public static readonly String Usage = $"Usage: {CommandName} [limit <emsp|*> (kW=<n> | minutes=<n> | kWh=<n>)... | limit <emsp|*> remove]";
+        public static readonly String Usage = $"Usage: {CommandName} [limit <emsp|*> (kW=<n> | minutes=<n> | kWh=<n>)... | limit <emsp|*> remove | key [new | certify]]";
 
         #endregion
 
@@ -74,25 +75,35 @@ namespace cloud.charging.open.ChargingStation.CommandLine
 
         #region Execute(Arguments, CancellationToken)
 
-        public override Task<String[]> Execute(String[]           Arguments,
-                                               CancellationToken  CancellationToken)
+        public override async Task<String[]> Execute(String[]           Arguments,
+                                                     CancellationToken  CancellationToken)
+        {
+
+            if (Arguments.Length >= 2 && String.Equals(Arguments[1], "key", StringComparison.OrdinalIgnoreCase))
+                return await StationKey(Arguments);
+
+            return ExecuteLimits(Arguments);
+
+        }
+
+        private String[] ExecuteLimits(String[] Arguments)
         {
 
             if (Arguments.Length == 1)
             {
 
                 if (!cli.MayDo(Permission.Read(StationAccess.Tickets), CommandName, out var notShown))
-                    return Task.FromResult<String[]>([ notShown ]);
+                    return [ notShown ];
 
-                return Task.FromResult(Said());
+                return Said();
 
             }
 
             if (Arguments.Length < 4 || !String.Equals(Arguments[1], "limit", StringComparison.OrdinalIgnoreCase))
-                return Task.FromResult<String[]>([ Usage ]);
+                return [ Usage ];
 
             if (!cli.MayDo(Permission.Edit(StationAccess.Tickets), CommandName, out var refused))
-                return Task.FromResult<String[]>([ refused ]);
+                return [ refused ];
 
             var emsp    = Arguments[2].Trim().ToUpperInvariant();
             var limits  = cli.Station.TicketsConfiguration.ToJSON()["limits"] as JObject ?? new JObject();
@@ -117,7 +128,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
                                 };
 
                     if (pair.Length != 2 || name is null)
-                        return Task.FromResult<String[]>([ Usage ]);
+                        return [ Usage ];
 
                     entry[name] = pair[1];
 
@@ -128,9 +139,87 @@ namespace cloud.charging.open.ChargingStation.CommandLine
             }
 
             if (!cli.Station.TryUpdateTickets(new JObject(new JProperty("limits", limits)), out var error, out _))
-                return Task.FromResult<String[]>([ error ]);
+                return [ error ];
 
-            return Task.FromResult(Said());
+            return Said();
+
+        }
+
+        #endregion
+
+        #region (private) StationKey(Arguments)
+
+        /// <summary>
+        /// tickets key: the station key; "new" makes a new one, "certify" asks
+        /// the CSMS for its certificate.
+        /// </summary>
+        private async Task<String[]> StationKey(String[] Arguments)
+        {
+
+            if (Arguments.Length > 3)
+                return [ Usage ];
+
+            var who = $"'{cli.Caller.Account?.Id.ToString() ?? "console"}' asked for it on the console";
+
+            if (Arguments.Length == 2)
+            {
+
+                if (!cli.MayDo(Permission.Read(StationAccess.Tickets), CommandName, out var notShown))
+                    return [ notShown ];
+
+                return StationKeySaid();
+
+            }
+
+            if (!cli.MayDo(Permission.Edit(StationAccess.Tickets), CommandName, out var refused))
+                return [ refused ];
+
+            switch (Arguments[2].ToLowerInvariant())
+            {
+
+                case "new":
+                    var (_, made) = await cli.Station.NewStationKey(who);
+                    return [ made, .. StationKeySaid() ];
+
+                case "certify":
+                    var (_, asked) = await cli.Station.AskForAStationKeyCertificate(who);
+                    return [ asked, .. StationKeySaid() ];
+
+                default:
+                    return [ Usage ];
+
+            }
+
+        }
+
+        private String[] StationKeySaid()
+        {
+
+            var json   = cli.Station.StationKeyJSON();
+            var lines  = new List<String>();
+
+            if (json["keyId"]?.Value<String>() is String keyId)
+            {
+
+                lines.Add($"station key: {keyId}, {json["algorithm"]}, SHA-256 of its public key {json["fingerprint"]}");
+                lines.Add($"subject:     {json["subject"]}");
+
+                lines.Add(json["certified"]?.Value<Boolean>() == true
+                              ? $"certified:   by '{json["issuer"]}' until {json["notAfter"]}"
+                              : "certified:   no - the challenge to an app is signed without a certificate");
+
+            }
+
+            else
+                lines.Add("station key: none");
+
+            if (json["askedAt"]?.Value<String>() is String askedAt)
+                lines.Add($"asked:       {askedAt} over {json["askedOver"]}");
+
+            if (json["warning"]?.Value<String>() is String warning)
+                lines.Add($"warning:     {warning}");
+
+            return [.. lines];
 
         }
 
@@ -202,7 +291,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
         #region Help()
 
         public override String Help()
-            => $"{CommandName} [limit <emsp|*> kW=<n> minutes=<n> kWh=<n> | limit <emsp|*> remove] - the charging tickets this station starts on by itself";
+            => $"{CommandName} [limit <emsp|*> kW=<n> minutes=<n> kWh=<n> | limit <emsp|*> remove | key [new | certify]] - the charging tickets this station starts on by itself, and the station key its challenge to an app is signed with";
 
         #endregion
 

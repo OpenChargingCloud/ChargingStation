@@ -246,6 +246,71 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region TheStationId_IsSetAndTakenAway_AndOneThatIsNoneIsRefused()
+
+        /// <summary>
+        /// "stationId" - what the challenge the station signs for an app names
+        /// it by (white paper "Charging Tickets", section 10.5) - is set as
+        /// typed, shown, written to the file and taken away with null; one with
+        /// a space, one too long and one that is no text are refused, and
+        /// nothing is written.
+        /// </summary>
+        [Test]
+        public async Task TheStationId_IsSetAndTakenAway_AndOneThatIsNoneIsRefused()
+        {
+
+            using var http  = await SignedIn();
+
+            var response    = await Put(http, new JProperty("stationId", "DE*GEF*S2-a"));
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+
+            var shown       = await GetJSON(http, "api/v1/configuration/operator");
+
+            Assert.Multiple(() => {
+                Assert.That(shown["stationId"]?.Value<String>(),             Is.EqualTo("DE*GEF*S2-a"), "not as typed");
+                Assert.That(shown["limits"]?["stationId"]?.Value<Int32>(),   Is.EqualTo(48));
+                Assert.That(File["operator"]?["stationId"]?.Value<String>(), Is.EqualTo("DE*GEF*S2-a"));
+                Assert.That(File["operator"]?["name"]?.Value<String>(),      Is.EqualTo("GraphDefined"), "a field not given was changed");
+            });
+
+            var before      = File.ToString();
+
+            foreach (var (what, value) in new (String, JToken)[] {
+                                              ("a station id with a space",  "DE*GEF S2"),
+                                              ("a station id too long",      new String('S', 49)),
+                                              ("a station id that is a number", 5),
+                                              ("a station id of two lines",  "DE*GEF\nS2")
+                                          })
+            {
+
+                response = await Put(http, new JProperty("stationId", value));
+
+                var body = await response.Content.ReadAsStringAsync();
+
+                Assert.Multiple(() => {
+                    Assert.That(response.StatusCode,  Is.EqualTo(HttpStatusCode.BadRequest), $"{what}: {body}");
+                    Assert.That(body,                 Does.Contain("stationId"), what);
+                    Assert.That(File.ToString(),      Is.EqualTo(before), $"{what} was written");
+                });
+
+            }
+
+            response        = await Put(http, new JProperty("stationId", JValue.CreateNull()));
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
+
+            shown           = await GetJSON(http, "api/v1/configuration/operator");
+
+            Assert.Multiple(() => {
+                Assert.That(((JObject) File["operator"]!).ContainsKey("stationId"),  Is.False, File.ToString());
+                Assert.That(shown["stationId"]?.Type,                                Is.EqualTo(JTokenType.Null));
+            });
+
+        }
+
+        #endregion
+
         #region AReader_SeesTheOperator_ButChangesNothing()
 
         /// <summary>
@@ -299,9 +364,12 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(shown, Has.Some.StartsWith("tickets:     none started by itself"));
             });
 
-            var set = await Operator("set", "partyId=de*gef", "country=DE", "name=GraphDefined GmbH");
+            Assert.That(shown, Has.Some.EqualTo("stationId:   none"));
+
+            var set = await Operator("set", "partyId=de*gef", "country=DE", "name=GraphDefined GmbH", "stationId=DE*GEF*S2");
 
             Assert.Multiple(() => {
+                Assert.That(set, Has.Some.EqualTo("stationId:   DE*GEF*S2"));
                 Assert.That(Station.Operator.PartyId,  Is.EqualTo("DE*GEF"));
                 Assert.That(Station.Operator.Name,     Is.EqualTo("GraphDefined GmbH"));
                 Assert.That(set, Has.Some.EqualTo("tickets:     started by itself, as DE*GEF in DE"));

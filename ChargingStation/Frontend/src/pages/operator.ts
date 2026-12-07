@@ -13,8 +13,9 @@ import { html, nothing, render, type TemplateResult } from '@node/view';
  * name, as the display shows it over a session paid for at the screen; the
  * language the display speaks; and who it is in the roaming networks, its
  * party id ("DE*GEF") and the country the station stands in, which is who the
- * station is to a charging ticket. Those four are changed here, each taken at
- * once and written to the configuration file.
+ * station is to a charging ticket - and its own id there ("DE*GEF*S2"), which
+ * its challenge to an app names it by. Those five are changed here, each taken
+ * at once and written to the configuration file.
  *
  * Its logo and the e-mobility providers it knows are only shown: a logo is a
  * file put up over SFTP, in /logos - or what the configuration file says where
@@ -65,7 +66,7 @@ export const operatorPage: Page = {
         }
 
 
-        /** The four fields changed here: the form. */
+        /** The five fields changed here: the form. */
         function operatorCard(Operator: OperatorConfiguration): TemplateResult {
 
             return html`
@@ -114,6 +115,17 @@ export const operatorPage: Page = {
                             <span class="hint">
                                 The country the station stands in, two letters as ISO 3166-1 writes them - not necessarily
                                 the one of the party ID: an operator runs stations abroad, too.
+                            </span>
+                        </label>
+
+                        <label>Station ID
+                            <input type="text" name="stationId" maxlength="${Operator.limits.stationId}"
+                                   value="${Operator.stationId ?? ''}" placeholder="DE*GEF*S2"
+                                   ?disabled=${!mayChange} />
+                            <span class="hint">
+                                The station's own id in the roaming networks: what the challenge it signs for an app,
+                                before the app hands it a charging ticket, names it by. Printable characters without
+                                spaces, at most ${Operator.limits.stationId}. Without one, it signs no challenge.
                             </span>
                         </label>
 
@@ -201,7 +213,7 @@ export const operatorPage: Page = {
 
 
         /**
-         * The form saved: all four fields, an empty one taken away - and drawn
+         * The form saved: all five fields, an empty one taken away - and drawn
          * again as the station took them.
          */
         async function save(): Promise<void> {
@@ -221,7 +233,8 @@ export const operatorPage: Page = {
                 name:      or('name'),
                 language:  or('language'),
                 partyId:   or('partyId')?.toUpperCase() ?? null,
-                country:   or('country')?.toUpperCase() ?? null
+                country:   or('country')?.toUpperCase() ?? null,
+                stationId: or('stationId')
             };
 
             try

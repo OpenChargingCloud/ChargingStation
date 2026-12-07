@@ -48,8 +48,8 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// The kinds of certificate this station's store keeps: TLS's four, the
-        /// identity its web interface shows over HTTPS, and the three roots a
-        /// vehicle's certificates chain to.
+        /// identity its web interface shows over HTTPS, the three roots a
+        /// vehicle's certificates chain to, and the station key.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -100,6 +100,12 @@ namespace cloud.charging.open.ChargingStation
             CertificateKind.TLSServer,
             CertificateKind.TLSIdentity,
             CertificateKind.TLSServerIdentity,
+
+            // The station key, which signs the challenge to an app before it
+            // hands over a charging ticket - see ChargingStation.StationKey.cs.
+            // In the order of the store, which sorts it before the issuing CAs.
+            StationKeyKind,
+
             CertificateKind.TLSIntermediate
         ];
 

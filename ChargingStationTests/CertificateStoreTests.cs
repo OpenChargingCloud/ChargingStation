@@ -153,9 +153,9 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                 Assert.That(status,                                           Is.EqualTo(HttpStatusCode.OK), store.ToString());
                 Assert.That(((JObject) store["kinds"]!).Properties().Select(kind => kind.Name),
-                            Is.EqualTo(new[] { "v2gRoot", "moRoot", "oemRoot", "tlsRoot", "clientRoot", "tlsServer", "tlsIdentity", "tlsServerIdentity", "tlsIntermediate" }));
+                            Is.EqualTo(new[] { "v2gRoot", "moRoot", "oemRoot", "tlsRoot", "clientRoot", "tlsServer", "tlsIdentity", "tlsServerIdentity", "stationKey", "tlsIntermediate" }));
                 Assert.That(store["trustAnchors"]!.Values<String>(),          Is.EqualTo(new[] { "v2gRoot", "moRoot", "oemRoot", "tlsRoot", "clientRoot" }));
-                Assert.That(store["credentials"]!.Values<String>(),           Is.EqualTo(new[] { "tlsIdentity", "tlsServerIdentity" }));
+                Assert.That(store["credentials"]!.Values<String>(),           Is.EqualTo(new[] { "tlsIdentity", "tlsServerIdentity", "stationKey" }));
                 Assert.That(store["kinds"]!["tlsServerIdentity"]!["page"]?.Value<String>(),
                                                                               Is.EqualTo("serverIdentities"),
                             "what the web interface shows is looked after on the page the station's menu has below the identities");

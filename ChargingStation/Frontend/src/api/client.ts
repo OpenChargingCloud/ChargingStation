@@ -321,6 +321,37 @@ export interface TicketIdentity {
 }
 
 /**
+ * The key the station signs its challenge to an app with, before the app
+ * hands it a charging ticket (white paper "Charging Tickets", section 10.5):
+ * certified by the CPO up to its root, or - until then - not, and said so.
+ */
+export interface StationKeyState {
+    /** What the certificate store calls it; null where no key was made yet. */
+    keyId:        string | null;
+    /** The SHA-256 of its public key, as hex: the key identifier of a challenge signed without a certificate. */
+    fingerprint:  string | null;
+    /** Its public key, as PEM. */
+    publicKey:    string | null;
+    algorithm:    string;
+    subject:      string | null;
+    certified:    boolean;
+    /** The id of its certificate in the certificate store. */
+    certificate:  string | null;
+    issuer:       string | null;
+    notAfter:     string | null;
+    /** When its certificate was last asked for, and over which OCPP. */
+    askedAt:      string | null;
+    askedOver:    string | null;
+    /** What is not as it should be: no id to sign with, no certificate, one running out. */
+    warning:      string | null;
+}
+
+/** What making a new station key or asking for its certificate answers. */
+export interface StationKeyAnswer extends StationKeyState {
+    said:  string;
+}
+
+/**
  * What the station holds of the EMSPs' charging tickets, to start a charge on
  * one by itself (white paper "Charging Tickets", section 10).
  */
@@ -334,6 +365,7 @@ export interface Tickets {
     identity:    TicketIdentity;
     limits:      Record<string, TicketLimits>;
     emsps:       TicketEMSP[];
+    stationKey:  StationKeyState;
     file:        string;
 }
 
@@ -824,13 +856,15 @@ export interface OperatorConfiguration {
     partyId:       string | null;
     /** The country the station stands in, two letters, e.g. "DE". */
     country:       string | null;
+    /** The station's own id in the roaming networks, e.g. "DE*GEF*S2": what its challenge to an app names it by. */
+    stationId:     string | null;
     logo:          LogoState;
     emps:          ProviderState[];
     /** "deny" or "allow". */
     offlineCards:  string;
     /** Whether the station starts a charge on a ticket by itself with what it says, and why not. */
     tickets:       { complete: boolean; why: string | null };
-    limits:        { name: number; language: number };
+    limits:        { name: number; language: number; stationId: number };
     file:          string;
 }
 
@@ -840,6 +874,7 @@ export interface OperatorUpdate {
     language?:  string | null;
     partyId?:   string | null;
     country?:   string | null;
+    stationId?: string | null;
 }
 
 /** What a PUT to the nameplate carries: the whole section, a null being the default. */
@@ -1107,12 +1142,16 @@ export const api = {
         save:  (update: MeterValuesUpdate)  => request<MeterValuesConfiguration>('PUT', '/configuration/meterValues', update)
     },
 
-    /** The charging tickets the station starts on by itself - "tickets:read", and "tickets:edit" for the limits. */
+    /** The charging tickets the station starts on by itself - "tickets:read", and "tickets:edit" for the limits and the station key. */
     tickets: {
         get:         ()                                       => request<Tickets>('GET', '/tickets'),
         limits:      ()                                       => request<TicketsConfiguration>('GET', '/configuration/tickets'),
         /** All of them at once; an EMSP left out has no limits of its own any more. */
-        saveLimits:  (limits: Record<string, TicketLimits>)   => request<TicketsConfiguration>('PUT', '/configuration/tickets', { limits })
+        saveLimits:  (limits: Record<string, TicketLimits>)   => request<TicketsConfiguration>('PUT', '/configuration/tickets', { limits }),
+        /** A new station key: the keys before switched off, its certificate asked for where a CSMS can be. */
+        newStationKey:      ()                                => request<StationKeyAnswer>('POST', '/tickets/stationKey', {}),
+        /** The certificate of the station key asked for: of a key made where there is none, or anew for the same key. */
+        certifyStationKey:  ()                                => request<StationKeyAnswer>('POST', '/tickets/stationKey/certificate', {})
     },
 
     // The credentials and the connections - api.authentications and

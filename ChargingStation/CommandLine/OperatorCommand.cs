@@ -55,7 +55,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
         /// <summary>
         /// How it is used.
         /// </summary>
-        public static readonly String Usage = $"Usage: {CommandName} [set (name=<text> | language=<tag> | partyId=<DE*GEF> | country=<DE>)...] - an empty value takes one away";
+        public static readonly String Usage = $"Usage: {CommandName} [set (name=<text> | language=<tag> | partyId=<DE*GEF> | country=<DE> | stationId=<DE*GEF*S2>)...] - an empty value takes one away";
 
         #endregion
 
@@ -130,6 +130,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
                                 $"language:    {current.Language ?? "none"}",
                                 $"partyId:     {current.PartyId  ?? "none"}",
                                 $"country:     {current.Country  ?? "none"}",
+                                $"stationId:   {current.StationId ?? "none"}",
                                 $"logo:        {LogoSaid(shown["logo"])}"
                             };
 
@@ -166,7 +167,7 @@ namespace cloud.charging.open.ChargingStation.CommandLine
         #region Help()
 
         public override String Help()
-            => $"{CommandName} [set name=<text> language=<tag> partyId=<DE*GEF> country=<DE>] - who runs this station; \"name=A B\" in double quotes, an empty value takes one away";
+            => $"{CommandName} [set name=<text> language=<tag> partyId=<DE*GEF> country=<DE> stationId=<DE*GEF*S2>] - who runs this station; \"name=A B\" in double quotes, an empty value takes one away";
 
         #endregion
 

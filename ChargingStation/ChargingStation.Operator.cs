@@ -60,7 +60,7 @@ namespace cloud.charging.open.ChargingStation
         /// The fields of the "operator" section that are changed here, as the
         /// file writes them.
         /// </summary>
-        public static readonly IReadOnlyList<String>  EditableOperatorFields  = [ "name", "language", "partyId", "country" ];
+        public static readonly IReadOnlyList<String>  EditableOperatorFields  = [ "name", "language", "partyId", "country", "stationId" ];
 
         #endregion
 
@@ -85,6 +85,7 @@ namespace cloud.charging.open.ChargingStation
                        new JProperty("language",      current.Language),
                        new JProperty("partyId",       current.PartyId),
                        new JProperty("country",       current.Country),
+                       new JProperty("stationId",     current.StationId),
 
                        // Shown, and changed elsewhere.
                        new JProperty("logo",          LogoJSON(LogosArea, OperatorLogoName, current.Logo)),
@@ -103,7 +104,8 @@ namespace cloud.charging.open.ChargingStation
 
                        new JProperty("limits",        new JObject(
                                                           new JProperty("name",      EMobilityProvider.MaxNameLength),
-                                                          new JProperty("language",  OperatorConfiguration.MaxLanguageLength)
+                                                          new JProperty("language",  OperatorConfiguration.MaxLanguageLength),
+                                                          new JProperty("stationId", OperatorConfiguration.MaxStationIdLength)
                                                       )),
 
                        new JProperty("file",          ConfigFile.Path)
@@ -117,8 +119,8 @@ namespace cloud.charging.open.ChargingStation
         #region TryUpdateOperator(JSON, out Error, out NotSaved)
 
         /// <summary>
-        /// Change who runs this station: "name", "language", "partyId" and
-        /// "country" - those given, null or "" taking one away, the others
+        /// Change who runs this station: "name", "language", "partyId",
+        /// "country" and "stationId" - those given, null or "" taking one away, the others
         /// left as they are. Held to what the configuration file is held to,
         /// written to it first, and taken at once.
         /// </summary>
@@ -258,6 +260,7 @@ namespace cloud.charging.open.ChargingStation
             Compare("language",  Before.Language,  After.Language);
             Compare("partyId",   Before.PartyId,   After.PartyId);
             Compare("country",   Before.Country,   After.Country);
+            Compare("stationId", Before.StationId, After.StationId);
 
             return String.Join(", ", changes);
 

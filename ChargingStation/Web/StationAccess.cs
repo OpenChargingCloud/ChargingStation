@@ -224,8 +224,10 @@ namespace cloud.charging.open.ChargingStation.Web
         /// <summary>
         /// The charging tickets this station starts on by itself: read, the
         /// ticket issuers and the status lists it holds of each EMSP, whether
-        /// it starts any and what it takes of each EMSP at the most; edited,
-        /// what it takes at the most - and, over OCPP, the issuers and the
+        /// it starts any and what it takes of each EMSP at the most, and the
+        /// station key its challenge to an app is signed with; edited, what it
+        /// takes at the most and the station key - a new one, its certificate
+        /// asked for -, and, over OCPP, the issuers and the
         /// status lists a CSMS gives it (SetTicketIssuers, SetTicketStatus).
         /// </summary>
         /// <remarks>

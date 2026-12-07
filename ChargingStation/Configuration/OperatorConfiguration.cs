@@ -69,6 +69,11 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// </summary>
         public const String  AllowOfflineCards  = "allow";
 
+        /// <summary>
+        /// The longest the station's id in the roaming networks may be written.
+        /// </summary>
+        public const Int32   MaxStationIdLength = 48;
+
         #endregion
 
         #region Properties
@@ -78,7 +83,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// </summary>
         public Boolean IsEmpty
             => Name is null && Logo is null && Language is null && EMPs is null && OfflineCards is null &&
-               PartyId is null && Country is null;
+               PartyId is null && Country is null && StationId is null;
 
         /// <summary>
         /// The operator as its party in the roaming networks - two letters of
@@ -103,6 +108,17 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// runs stations abroad, too.
         /// </remarks>
         public String? Country { get; init; }
+
+        /// <summary>
+        /// This station as the roaming networks name it - "DE*GEF*S2" -, or
+        /// null where the file does not say.
+        /// </summary>
+        /// <remarks>
+        /// What the challenge it signs for an app says it is (white paper
+        /// "Charging Tickets", section 10.5), and the subject of the certificate
+        /// of its station key. Without one it signs no challenge.
+        /// </remarks>
+        public String? StationId { get; init; }
 
         /// <summary>
         /// What becomes of a card while this station cannot ask its back end
@@ -288,10 +304,35 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
+            #region Station id
+
+            var stationId = JSON["stationId"] is JToken stationIdToken && stationIdToken.Type != JTokenType.Null
+                                ? stationIdToken.Type == JTokenType.String ? stationIdToken.Value<String>()!.Trim() : ""
+                                : null;
+
+            if (JSON["stationId"] is JToken { Type: not (JTokenType.String or JTokenType.Null) })
+            {
+                Error = $"'{SectionName}.stationId' is this station's id in the roaming networks, such as \"DE*GEF*S2\".";
+                return false;
+            }
+
+            if (String.IsNullOrEmpty(stationId))
+                stationId = null;
+
+            else if (stationId.Length > MaxStationIdLength || !stationId.All(character => character is > ' ' and <= '~'))
+            {
+                Error = $"'{SectionName}.stationId' is this station's id in the roaming networks, such as \"DE*GEF*S2\" - " +
+                        $"at most {MaxStationIdLength} printable characters, without spaces.";
+                return false;
+            }
+
+            #endregion
+
             Configuration = new OperatorConfiguration(name, logo, language, emps) {
                                 OfflineCards  = offlineCards,
                                 PartyId       = partyId,
-                                Country       = country
+                                Country       = country,
+                                StationId     = stationId
                             };
 
             return true;
@@ -431,6 +472,9 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             if (Country is not null)
                 json.Add("country", Country);
+
+            if (StationId is not null)
+                json.Add("stationId", StationId);
 
             return json;
 

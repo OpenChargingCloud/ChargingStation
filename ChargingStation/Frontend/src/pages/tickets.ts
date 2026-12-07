@@ -1,4 +1,4 @@
-import { api, type TicketEMSP, type TicketLimits, type Tickets, type TicketsConfiguration } from '../api/client';
+import { api, type StationKeyAnswer, type StationKeyState, type TicketEMSP, type TicketLimits, type Tickets, type TicketsConfiguration } from '../api/client';
 import { auth } from '../auth';
 import { toURL } from '@node/basePath';
 import { must } from '@node/html';
@@ -15,7 +15,8 @@ import { html, nothing, render, type TemplateResult } from '@node/view';
  * party id and country, the id of each EVSE -, the ticket issuers and the
  * status list of every EMSP its CSMS gave them of, the clock floor and the
  * tickets it started on - and what the operator takes of each EMSP's
- * tickets at the most, the one thing changed here.
+ * tickets at the most, changed here; and the station key its challenge to an
+ * app is signed with, made anew and its certificate asked for here.
  *
  * The issuers and the status lists are the CSMS's to give, over OCPP 2.1:
  * this page only shows them. The party id and the country are the Operator
@@ -64,6 +65,10 @@ export const ticketsPage: Page = {
                     ${identityCard(tickets)}
                     ${clockCard(tickets)}
                     ${limitsCard(tickets)}
+                </div>
+
+                <div class="cards">
+                    ${stationKeyCard(tickets.stationKey)}
                 </div>
 
                 <div class="cards">
@@ -219,6 +224,65 @@ export const ticketsPage: Page = {
 
         }
 
+        /**
+         * The station key: what the challenge to an app is signed with, whether
+         * the CPO certified it, and - for whoever may - a new one, or its
+         * certificate asked for.
+         */
+        function stationKeyCard(Key: StationKeyState): TemplateResult {
+
+            return html`
+                <section class="card" id="station-key">
+
+                    <h2><i class="fa-solid fa-key"></i> Station key</h2>
+
+                    ${Key.warning === null
+                          ? nothing
+                          : html`<p class="notice" id="station-key-warning">${Key.warning}</p>`}
+
+                    ${Key.keyId === null
+                          ? html`<p class="muted small">No station key was made yet.</p>`
+                          : html`
+                              <div class="kv"><span class="k">Key</span><span class="v"><code>${Key.keyId}</code>, ${Key.algorithm}</span></div>
+                              <div class="kv"><span class="k">SHA-256 of its public key</span><span class="v"><code id="station-key-fingerprint">${Key.fingerprint}</code></span></div>
+                              <div class="kv"><span class="k">Subject</span><span class="v">${Key.subject ?? '-'}</span></div>
+                              <div class="kv"><span class="k">Certified</span><span class="v" id="station-key-certified">${Key.certified
+                                                                                                              ? html`by ${Key.issuer} until ${formatTimestamp(Key.notAfter!)}`
+                                                                                                              : 'no'}</span></div>
+                              <details>
+                                  <summary>Public key</summary>
+                                  <pre class="small">${Key.publicKey}</pre>
+                              </details>
+                            `}
+
+                    ${Key.askedAt === null
+                          ? nothing
+                          : html`<div class="kv"><span class="k">Certificate asked for</span><span class="v">${formatTimestamp(Key.askedAt)} over ${Key.askedOver}</span></div>`}
+
+                    <p class="hint">
+                        An app asks this station for a challenge before it hands over a charging ticket; the station
+                        signs it with this key, and the app follows the key's certificate to the CPO's root. The
+                        certificate is asked of the CSMS in SignCertificate, of the type ChargingTicketCertificate, as
+                        soon as a CSMS accepted the station and again 30 days before it runs out. Without one the
+                        challenge is still signed, with the SHA-256 of the public key as its key identifier.
+                    </p>
+
+                    ${mayChange
+                          ? html`
+                              <div class="form-actions" id="station-key-actions">
+                                  <button type="button" class="btn" id="station-key-certify" @click=${() => stationKey('certify')}>Ask for its certificate</button>
+                                  <button type="button" class="btn" id="station-key-new"     @click=${() => stationKey('new')}>Make a new key</button>
+                                  <span class="form-notice" role="status"></span>
+                                  <span class="form-error"  role="alert"></span>
+                              </div>
+                            `
+                          : nothing}
+
+                </section>
+            `;
+
+        }
+
         /** The ticket issuers and the status list of one EMSP. */
         function emspCard(EMSP: TicketEMSP): TemplateResult {
 
@@ -330,6 +394,47 @@ export const ticketsPage: Page = {
             {
                 if (!cancelled)
                     error.textContent = errorMessage(problem);
+            }
+
+        }
+
+
+        /**
+         * A new station key made, or its certificate asked for - and the key
+         * drawn again as the station has it, with what it said.
+         */
+        async function stationKey(What: 'new' | 'certify'): Promise<void> {
+
+            const card   = must<HTMLElement>(content, '#station-key');
+            const note   = must<HTMLElement>(card, '.form-notice');
+            const error  = must<HTMLElement>(card, '.form-error');
+
+            note.textContent   = '';
+            error.textContent  = '';
+
+            try
+            {
+
+                const answer: StationKeyAnswer = await whileSaving(card, note, () => What === 'new'
+                                                                                       ? api.tickets.newStationKey()
+                                                                                       : api.tickets.certifyStationKey());
+
+                if (cancelled || current === null)
+                    return;
+
+                const { said, ...key } = answer;
+
+                current = { ...current, stationKey: key };
+
+                draw();
+
+                must<HTMLElement>(content, '#station-key .form-notice').textContent = said;
+
+            }
+            catch (problem)
+            {
+                if (!cancelled)
+                    must<HTMLElement>(content, '#station-key .form-error').textContent = errorMessage(problem);
             }
 
         }

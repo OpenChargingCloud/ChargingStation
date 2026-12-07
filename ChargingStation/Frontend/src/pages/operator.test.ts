@@ -32,12 +32,13 @@ function aStation(): OperatorConfiguration {
         language:      'de',
         partyId:       null,
         country:       'DE',
-        logo:          { file: 'operator.svg', url: null, embedded: false },
+        stationId:     'DE*GEF*S2',
+        logo:         { file: 'operator.svg', url: null, embedded: false },
         emps:          [ { id: 'ionity', name: 'IONITY', tokenPrefixes: [ '04A2' ],
                            logo: { file: null, url: null, embedded: true } } ],
         offlineCards:  'deny',
         tickets:       { complete: false, why: "The operator has no party id: 'operator.partyId', such as \"DE*GEF\"." },
-        limits:        { name: 60, language: 12 },
+        limits:        { name: 60, language: 12, stationId: 48 },
         file:          'chargingstation.json'
     };
 }
@@ -83,6 +84,7 @@ describe('the Operator page', () => {
         assert.equal(input(root, 'language').value,  'de');
         assert.equal(input(root, 'partyId').value,   '');
         assert.equal(input(root, 'country').value,   'DE');
+        assert.equal(input(root, 'stationId').value, 'DE*GEF*S2');
 
         assert.match(text(root), /Starts no charge on a ticket by itself: The operator has no party id/);
         assert.match(root.querySelector('#operator-logo')!.textContent!, /the file operator\.svg, put up over SFTP/);
@@ -95,18 +97,20 @@ describe('the Operator page', () => {
 
     });
 
-    it('saves the four fields - an emptied one taken away, the party id and the country in capitals', async () => {
+    it('saves the five fields - an emptied one taken away, the party id and the country in capitals, the station id as typed', async () => {
 
         const root = await opened();
 
-        input(root, 'language').value  = '';
-        input(root, 'partyId').value   = 'de*gef';
-        input(root, 'country').value   = 'at';
+        input(root, 'language').value   = '';
+        input(root, 'partyId').value    = 'de*gef';
+        input(root, 'country').value    = 'at';
+        input(root, 'stationId').value  = 'AT*GEF*Wien-1';
 
         submit(root, '#operator-form');
         await until(() => /^Saved/.test(root.querySelector('#operator-form .form-notice')?.textContent ?? ''), 'the operator was not saved');
 
-        assert.deepEqual(sent, { name: 'GraphDefined', language: null, partyId: 'DE*GEF', country: 'AT' });
+        assert.deepEqual(sent, { name: 'GraphDefined', language: null, partyId: 'DE*GEF', country: 'AT', stationId: 'AT*GEF*Wien-1' });
+        assert.equal(input(root, 'stationId').value, 'AT*GEF*Wien-1');
 
         // Drawn again as the station took it.
         assert.equal(input(root, 'partyId').value, 'DE*GEF');

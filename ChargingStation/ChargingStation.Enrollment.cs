@@ -445,7 +445,9 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// CertificateSigned of OCPP 1.6 with the request id of a key a central
         /// system had this station make by EnrollCertificate (section 7.1): the
-        /// node of OCPP 1.6 takes no certificate of its own.
+        /// node of OCPP 1.6 takes no certificate of its own. The one handler of
+        /// CertificateSigned the node has: the station key's certificate is
+        /// taken here too, asked first.
         /// </summary>
         private void AttachEnrollment(OCPPv1_6.TestChargePointNode ChargePoint)
         {
@@ -457,6 +459,14 @@ namespace cloud.charging.open.ChargingStation
                     Log.Warning($"A CertificateSigned of OCPP 1.6 was rejected: {Why}", "ocpp", "certificates", "security");
                     return new OCPPv1_6.CP.CertificateSignedResponse(request, OCPPv1_6.CertificateSignedStatus.Rejected);
                 }
+
+                var isEnrolled = request.SignCertificateRequestId is Int32 requestId &&
+                                 OCPPConnecting.Enrollments.TryGet(requestId, out _);
+
+                // The station key's - see ChargingStation.StationKey.cs: of its
+                // type, or of none and for no enrolled key.
+                if (StationKeyCertificateSigned(request, isEnrolled) is OCPPv1_6.CP.CertificateSignedResponse stationKey)
+                    return Task.FromResult(stationKey);
 
                 if (request.SignCertificateRequestId is not Int32 enrolled ||
                     !OCPPConnecting.Enrollments.TryGet(enrolled, out var pending))

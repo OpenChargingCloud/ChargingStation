@@ -495,6 +495,8 @@ namespace cloud.charging.open.ChargingStation
 
                        }))),
 
+                       new JProperty("stationKey",  StationKeyJSON()),
+
                        new JProperty("file",        Tickets.Path)
 
                    );

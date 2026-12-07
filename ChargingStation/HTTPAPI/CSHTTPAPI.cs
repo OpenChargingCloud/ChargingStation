@@ -148,6 +148,8 @@ namespace cloud.charging.open.ChargingStation
             AddHandler(HTTPPath.Root + "v1/configuration/tickets",    GetTicketsConfiguration,      HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/tickets",    PutTicketsConfiguration,      HTTPMethod.PUT);
             AddHandler(HTTPPath.Root + "v1/tickets",                  GetTickets,                   HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/tickets/stationKey",       PostStationKey,               HTTPMethod.POST);
+            AddHandler(HTTPPath.Root + "v1/tickets/stationKey/certificate", PostStationKeyCertificate, HTTPMethod.POST);
 
             AddHandler(HTTPPath.Root + "v1/configuration/operator",   GetOperatorConfiguration,     HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/operator",   PutOperatorConfiguration,     HTTPMethod.PUT);
@@ -1185,6 +1187,64 @@ namespace cloud.charging.open.ChargingStation
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK, Station.TicketsJSON())
                    );
+
+        }
+
+        #endregion
+
+        #region (private) PostStationKey(Request) / PostStationKeyCertificate(Request)
+
+        /// <summary>
+        /// POST /api/v1/tickets/stationKey: a new station key - the keys before
+        /// switched off, its certificate asked for where a CSMS can be asked;
+        /// until it comes, the challenge to an app is signed without one.
+        /// </summary>
+        private async Task<HTTPResponse> PostStationKey(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(StationAccess.Tickets), true, out var user, out var refused))
+                return refused;
+
+            // A body, {} at the least: a POST that says nothing changes nothing.
+            if (!TryParseJSONObject(Request, out _, out var errorResponse))
+                return errorResponse;
+
+            var (keyId, said) = await Station.NewStationKey($"'{user.Id}' asked for one on the web interface");
+
+            var json = Station.StationKeyJSON();
+            json.Add(new JProperty("said", said));
+
+            if (keyId is null)
+                json.Add(new JProperty("error", said));
+
+            return JSONResponse(Request, keyId is null ? HTTPStatusCode.Conflict : HTTPStatusCode.OK, json);
+
+        }
+
+        /// <summary>
+        /// POST /api/v1/tickets/stationKey/certificate: ask the CSMS for the
+        /// certificate of the station key - made where there is none -, or a
+        /// new one for the same key.
+        /// </summary>
+        private async Task<HTTPResponse> PostStationKeyCertificate(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(StationAccess.Tickets), true, out var user, out var refused))
+                return refused;
+
+            // A body, {} at the least: a POST that says nothing changes nothing.
+            if (!TryParseJSONObject(Request, out _, out var errorResponse))
+                return errorResponse;
+
+            var (accepted, said) = await Station.AskForAStationKeyCertificate($"'{user.Id}' asked for it on the web interface");
+
+            var json = Station.StationKeyJSON();
+            json.Add(new JProperty("said", said));
+
+            if (!accepted)
+                json.Add(new JProperty("error", said));
+
+            return JSONResponse(Request, accepted ? HTTPStatusCode.OK : HTTPStatusCode.Conflict, json);
 
         }
 

@@ -506,7 +506,7 @@ namespace cloud.charging.open.ChargingStation
                    // back for it - see ChargingStation.Certificates.cs. And
                    // who its own servers are, the web interface for one: a
                    // key made here need not be carried to the station.
-                   CertificateRequestKinds:   [ CertificateKind.TLSIdentity, CertificateKind.TLSServerIdentity ],
+                   CertificateRequestKinds:   [ CertificateKind.TLSIdentity, CertificateKind.TLSServerIdentity, StationKeyKind ],
 
                    // Beside "dns" and "nts": a TLS root may vouch for the meters
                    // of the EVSEs and for nothing else - see ChargingStation.Meters.cs.

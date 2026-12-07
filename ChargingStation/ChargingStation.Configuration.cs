@@ -2053,8 +2053,11 @@ namespace cloud.charging.open.ChargingStation
             deviceModelBridge.Configure(chargePoint);
 
             // The roots of its CSMS are the station's, whichever version
-            // installs them; a certificate is asked for over OCPP 2.1 alone.
+            // installs them; the station's certificate is asked for over
+            // OCPP 2.1 alone, that of its station key over either - see
+            // ChargingStation.StationKey.cs.
             chargePoint.CertificateSources.Add(CSMSRootCertificates);
+            AttachStationKey(chargePoint);
 
             // The station's queues and monitors, whichever node this is.
             chargePoint.    OfflineQueue      = ocppQueue16;
