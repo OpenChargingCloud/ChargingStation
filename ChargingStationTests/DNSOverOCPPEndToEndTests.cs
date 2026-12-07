@@ -19,6 +19,8 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -31,11 +33,13 @@ using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
+using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 using cloud.charging.open.protocols.OCPP;
 using cloud.charging.open.protocols.OCPP.WebSockets;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node;
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
 
 using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
@@ -56,6 +60,9 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// <remarks>
     /// The resolver is a station of its own that is never started: a WWCP node
     /// with nothing but its configuration, which is all the resolver needs.
+    /// The CSMS is reached over ws://, over wss:// - with a certificate for
+    /// 127.0.0.1 issued by a CA the station keeps as a root for its OCPP
+    /// connections - and over ssh://.
     /// </remarks>
     [TestFixture]
     [NonParallelizable]
@@ -74,6 +81,14 @@ namespace cloud.charging.open.ChargingStation.Tests
         private OCPPWebSocketServer?                 server;
         private SshCSMS?                             sshCSMS;
         private String                               connection    = "";
+
+        /// <summary>
+        /// Whether the CSMS is reached over wss://, and the CA and the
+        /// certificate of the CSMS it then has.
+        /// </summary>
+        private Boolean                              overTLS;
+        private X509Certificate2?                    ca;
+        private X509Certificate2?                    leaf;
 
         /// <summary>
         /// What the CSMS was asked: one entry per request, its queries.
@@ -101,6 +116,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             directory  = TestStations.TemporaryDirectory("dns-over-ocpp");
             resolver   = TestStations.New(Path.Combine(directory, "resolver"), TestStations.Offline, WithDisplay: false);
             limits     = null;
+            overTLS    = false;
 
             lock (requests)
                 requests.Clear();
@@ -131,7 +147,11 @@ namespace cloud.charging.open.ChargingStation.Tests
                 await centralSystem.Stop();
 
             if (server is not null)
+            {
+                // What a back end said of itself is kept for the process, and this one is gone.
+                WebSocketAlternativeServices.Forget(URL.Parse($"wss://127.0.0.1:{server.IPPort}/cs001"));
                 await server.DisposeAsync();
+            }
 
             if (sshCSMS is not null)
                 await sshCSMS.DisposeAsync();
@@ -139,7 +159,12 @@ namespace cloud.charging.open.ChargingStation.Tests
             if (resolver is not null)
                 await resolver.DisposeAsync();
 
+            ca?.  Dispose();
+            leaf?.Dispose();
+
             sshCSMS        = null;
+            ca             = null;
+            leaf           = null;
 
             station        = null;
             resolver       = null;
@@ -188,13 +213,53 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) CSMS21() / CentralSystem16()
+        #region (private) Certificates()
 
         /// <summary>
-        /// A CSMS node of OCPP 2.1 that answers ResolveDNS through the resolver.
+        /// The CA of the operator and the certificate of the CSMS it issued,
+        /// for 127.0.0.1: what the CSMS shows over wss://.
         /// </summary>
-        private void CSMS21()
+        private X509Certificate2 Certificates()
         {
+
+            if (leaf is not null)
+                return leaf;
+
+            using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var caRequest   = new CertificateRequest("CN=The operator's CA", caKey, HashAlgorithmName.SHA256);
+            caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            ca              = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(365));
+
+            using var key   = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var request     = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256);
+            var names       = new SubjectAlternativeNameBuilder();
+            names.AddIpAddress(System.Net.IPAddress.Loopback);
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], false));
+            request.CertificateExtensions.Add(names.Build());
+
+            using var issued   = request.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30), Guid.NewGuid().ToByteArray());
+            using var withKey  = issued.CopyWithPrivateKey(key);
+            leaf               = X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx, "x"), "x", X509KeyStorageFlags.UserKeySet);
+
+            return leaf;
+
+        }
+
+        #endregion
+
+        #region (private) CSMS21(OverTLS = false) / CentralSystem16(OverTLS = false)
+
+        /// <summary>
+        /// A CSMS node of OCPP 2.1 that answers ResolveDNS through the resolver,
+        /// over ws:// or wss://.
+        /// </summary>
+        private void CSMS21(Boolean OverTLS = false)
+        {
+
+            overTLS = OverTLS;
 
             csms    = new OCPPv2_1.CSMS.TestCSMSNode(
                           Id:                NetworkingNode_Id.Parse("csms01"),
@@ -204,9 +269,10 @@ namespace cloud.charging.open.ChargingStation.Tests
                       );
 
             server  = csms.AttachWebSocketServer(
-                          RequireAuthentication:  false,
-                          DisableWebSocketPings:  true,
-                          AutoStart:              true
+                          RequireAuthentication:      false,
+                          DisableWebSocketPings:      true,
+                          ServerCertificateSelector:  OverTLS ? (tcpServer, tcpClient) => Certificates() : null,
+                          AutoStart:                  true
                       );
 
             csms.OCPP.IN.OnResolveDNS += async (timestamp, sender, connection, request, cancellationToken) => {
@@ -223,10 +289,12 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// A central system node of OCPP 1.6 that answers ResolveDNS, as
-        /// DataTransfer, through the resolver.
+        /// DataTransfer, through the resolver, over ws:// or wss://.
         /// </summary>
-        private void CentralSystem16()
+        private void CentralSystem16(Boolean OverTLS = false)
         {
+
+            overTLS        = OverTLS;
 
             centralSystem  = new OCPPv1_6.TestCentralSystemNode(
                                  Id:                      NetworkingNode_Id.Parse("cs01"),
@@ -237,9 +305,10 @@ namespace cloud.charging.open.ChargingStation.Tests
                              );
 
             server         = centralSystem.AttachWebSocketServer(
-                                 RequireAuthentication:  false,
-                                 DisableWebSocketPings:  true,
-                                 AutoStart:              true
+                                 RequireAuthentication:      false,
+                                 DisableWebSocketPings:      true,
+                                 ServerCertificateSelector:  OverTLS ? (tcpServer, tcpClient) => Certificates() : null,
+                                 AutoStart:                  true
                              );
 
             centralSystem.OCPP.IN.OnResolveDNS = async (connection, asker, queries, timeout, via, cancellationToken) => {
@@ -256,6 +325,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// The station, connected to the CSMS over the given version, asking
         /// it as its only name server - accepted by it, unless told not to ask.
+        /// Over wss:// the station keeps the CA of the CSMS as a root for its
+        /// OCPP connections.
         /// </summary>
         private async Task AStation(String   Version,
                                     String?  DNS    = null,
@@ -264,8 +335,15 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             station = TestStations.New(Path.Combine(directory, "station"), TestStations.Offline, WithDisplay: false);
 
-            Assert.That(station.Connections.TryAddConnection(I18NString.Create($"The CSMS, OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{server!.IPPort}/cs001"), "CSMS", true, null, null,
-                                                             out var id, out var error, OCPPVersion: Version),
+            String? error;
+
+            if (overTLS)
+                Assert.That(station.Certificates.Import(System.Text.Encoding.ASCII.GetBytes(ca!.ExportCertificatePem()),
+                                                        CertificateKind.TLSRoot, null, "The operator's CA", null, out _, out error),
+                            Is.True, error);
+
+            Assert.That(station.Connections.TryAddConnection(I18NString.Create($"The CSMS, OCPP {Version}"), URL.Parse($"{(overTLS ? "wss" : "ws")}://127.0.0.1:{server!.IPPort}/cs001"), "CSMS", true, null, null,
+                                                             out var id, out error, OCPPVersion: Version),
                         Is.True, error);
 
             connection = id!;
@@ -325,13 +403,14 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// T1, T2: the station resolves a name of the CSMS's zone over its
         /// OCPP connection, both types of address, the answers in the order of
         /// the queries - and the CSMS was asked, never with more queries than
-        /// a request carries.
+        /// a request carries. Over ws:// and over wss://.
         /// </summary>
-        [Test]
-        public async Task T1_T2_TheNamesOfTheZoneComeBackOverOCPP21()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task T1_T2_TheNamesOfTheZoneComeBackOverOCPP21(Boolean OverTLS)
         {
 
-            CSMS21();
+            CSMS21(OverTLS);
             await AStation("2.1");
 
             var answer = await station!.ResolveAsync("csms.station.internal", [ DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA ]);
@@ -360,13 +439,14 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// T15: the same over OCPP 1.6, as DataTransfer of the vendor
-        /// "cloud.charging.open.dns".
+        /// "cloud.charging.open.dns". Over ws:// and over wss://.
         /// </summary>
-        [Test]
-        public async Task T15_TheSameOverOCPP16AsDataTransfer()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task T15_TheSameOverOCPP16AsDataTransfer(Boolean OverTLS)
         {
 
-            CentralSystem16();
+            CentralSystem16(OverTLS);
             await AStation("1.6");
 
             var answer = await station!.ResolveAsync("csms.station.internal", [ DNSResourceRecordTypes.A ]);
@@ -452,13 +532,14 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// T9: a ResolveDNS over the connection the station dialled - from its
         /// CSMS, downwards - is a SecurityError, whatever the station's own
-        /// resolver says.
+        /// resolver says. Over ws:// and over wss://.
         /// </summary>
-        [Test]
-        public async Task T9_ACSMSThatAsksTheStationIsRefused()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task T9_ACSMSThatAsksTheStationIsRefused(Boolean OverTLS)
         {
 
-            CSMS21();
+            CSMS21(OverTLS);
             await AStation("2.1");
 
             using var stream = new MemoryStream();
@@ -498,6 +579,32 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.Multiple(() => {
                 Assert.That(Values(answer),  Is.Empty, answer.ToString());
                 Assert.That(Requests(),      Is.Empty, "a name server over a connection in clear text was asked");
+            });
+
+        }
+
+        #endregion
+
+        #region T11_OverTLSAlsoWithEncryptedOnly()
+
+        /// <summary>
+        /// T11: with "encryptedOnly", a name server over OCPP on a wss://
+        /// connection is asked.
+        /// </summary>
+        [Test]
+        public async Task T11_OverTLSAlsoWithEncryptedOnly()
+        {
+
+            CSMS21(OverTLS: true);
+            await AStation("2.1");
+
+            Assert.That(station!.TryUpdateDNSConfiguration(JObject.Parse("""{ "encryptedOnly": true }"""), out var error), Is.True, error);
+
+            var answer = await station.ResolveAsync("csms.station.internal", [ DNSResourceRecordTypes.A ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Values(answer),  Is.EqualTo(new[] { "10.10.0.1" }), answer.ToString());
+                Assert.That(Requests(),      Is.Not.Empty,                      "a name server over a connection over TLS was not asked");
             });
 
         }
