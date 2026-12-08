@@ -709,6 +709,10 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(tool, Is.Not.Null, why);
 
+            // The station counts a tool once its server has taken the
+            // connection on, which may come after the tool was welcomed.
+            await Until(() => station.CommissioningTools.Any(id => id.ToString() == Root.ToString()), "Counting the tool");
+
             var json = station.CommissioningJSON();
 
             Assert.Multiple(() => {
