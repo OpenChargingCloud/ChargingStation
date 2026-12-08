@@ -55,10 +55,13 @@ namespace cloud.charging.open.ChargingStation
     /// nothing.
     /// </para>
     /// <para>
-    /// How the phone reaches the station - NFC or BLE - is not here: what
-    /// talks to the phone asks <see cref="IssueTicketChallenge"/> for a
-    /// challenge, hands the ticket and the start request to
-    /// <see cref="TryStartOnTicket"/>, and sends back its answer.
+    /// How the phone reaches the station - NFC or BLE - is not here, but in
+    /// <see cref="Tickets.NFCTicketReader"/> and
+    /// <see cref="Tickets.BLETicketService"/>: a
+    /// <see cref="Tickets.TicketConversation"/> of each NFC field or BLE
+    /// connection asks for a signed challenge, hands the ticket and the start
+    /// request to <see cref="TryStartOnTicket"/> - or the stop request to
+    /// <see cref="TryStopOnTicket"/> -, and the answer goes back.
     /// </para>
     /// </remarks>
     public partial class ChargingStation

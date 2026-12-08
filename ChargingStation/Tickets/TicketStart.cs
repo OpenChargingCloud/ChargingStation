@@ -42,9 +42,9 @@ namespace cloud.charging.open.ChargingStation.Tickets
     /// at the most. Any attempt takes it, started or not.
     /// </para>
     /// <para>
-    /// Not signed yet: round K4 signs it with the station key, over what
-    /// section 10.5 says - the station, its EVSEs, its clock, the app's nonce
-    /// and these bytes. All of that is here already.
+    /// The phone gets it signed with the station key, over what section 10.5
+    /// says - the station, its EVSEs, its clock, the app's nonce and these
+    /// bytes (<see cref="ChargingStation.TryIssueStationChallenge"/>).
     /// </para>
     /// </remarks>
     /// <param name="Value">The 16 random bytes.</param>
