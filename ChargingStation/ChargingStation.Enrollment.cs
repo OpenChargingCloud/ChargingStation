@@ -22,6 +22,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.PKI;
 using org.GraphDefined.Vanaheimr.Hermod.Modbus;
 using org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
@@ -29,6 +30,7 @@ using org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.Web;
 
 using cloud.charging.open.protocols.OCPP;
 using cloud.charging.open.protocols.OCPP.Node;
@@ -74,6 +76,7 @@ namespace cloud.charging.open.ChargingStation
             = [
                   CertificateEnrollment.ChargingStationCertificate,
                   CertificateEnrollment.ModbusTLSClientCertificate,
+                  CertificateEnrollment.ServerCertificate,
                   CertificateEnrollment.SSHKey
               ];
 
@@ -93,6 +96,7 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.KeyStorage,
                   CertificateEnrollment.KeyUsage,
                   CertificateEnrollment.ModbusTLS,
+                  CertificateEnrollment.Server,
                   CertificateEnrollment.SSH
               ];
 
@@ -118,6 +122,7 @@ namespace cloud.charging.open.ChargingStation
                    CertificateEnrollment.KeyStorage  => true,
                    CertificateEnrollment.KeyUsage    => !CertificateEnrollment.IsSSHKey(CertificateType),
                    CertificateEnrollment.ModbusTLS   => CertificateType == CertificateEnrollment.ModbusTLSClientCertificate,
+                   CertificateEnrollment.Server      => CertificateType == CertificateEnrollment.ServerCertificate,
                    CertificateEnrollment.SSH         => CertificateType == CertificateEnrollment.SSHKey,
                    _                                 => false
                };
@@ -148,6 +153,7 @@ namespace cloud.charging.open.ChargingStation
             return Ask.CertificateType switch {
                        CertificateEnrollment.ChargingStationCertificate  => Task.FromResult(EnrollStationCertificate(Ask)),
                        CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate  (Ask)),
+                       CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate (Ask)),
                        CertificateEnrollment.SSHKey                      => Task.FromResult(EnrollSSHKey            (Ask)),
                        _                                                 => Refused(CertificateEnrollment.UnknownCertificateType,
                                                                                     $"This station enrolls no {Ask.CertificateType}.")
@@ -440,6 +446,273 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
+        #region (private) EnrollServerCertificate(Ask)
+
+        /// <summary>
+        /// A server certificate for one of this station's listeners - its OCPP
+        /// server door, or its pages over HTTPS (section 6.2): a new server key
+        /// beside the keys the listener has, with no start until its certificate
+        /// has come, and then the start and the end of the extension "server".
+        /// Nothing else is switched, ended or taken out.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The key is made at once, in a carrier certificate, so that its key
+        /// pin is among those of the listener from the start; it is presented
+        /// only once its certificate is here, from its start on, where it is the
+        /// newest key valid then (Key Pins Specification 0.2, section 9; Achim,
+        /// 2026-12-07). A listener with no key valid would otherwise present
+        /// the carrier, which a client that checks names against its roots
+        /// refuses.
+        /// </para>
+        /// <para>
+        /// One listener per request: a server key belongs to one listener, and
+        /// one EnrollCertificate makes one key. A CSMS that wants the same names
+        /// on both asks twice.
+        /// </para>
+        /// </remarks>
+        private CertificateEnrollmentResult EnrollServerCertificate(CertificateEnrollmentAsk Ask)
+        {
+
+            if (Ask.Extension(CertificateEnrollment.Server) is not EnrollmentExtension server)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"A ServerCertificate names the listener that shows it in the extension '{CertificateEnrollment.Server}': ocpp or https.");
+
+            if (server.Texts("listeners") is not IReadOnlyList<String> listeners || listeners.Count != 1)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          "This station takes one listener per ServerCertificate - ocpp or https: a server key belongs to one listener.");
+
+            if (ListenerOf(listeners[0]) is not (String listener, UInt16 port))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"This station has no listener '{listeners[0]}': ocpp (its OCPP server door{(StationPort is null ? ", which is not open" : "")}) or https (its pages).");
+
+            if (server.Properties["ports"] is not null)
+            {
+
+                if (server.Integers("ports") is not IReadOnlyList<Int64> ports)
+                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                              "The ports of a ServerCertificate are an array of numbers.");
+
+                if (ports.Any(one => one != port))
+                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                              $"The listener '{listeners[0]}' of this station has the one port {port}.");
+
+            }
+
+            if (!TryWindowOf(Ask, out var validFrom, out var validUntil, out var refused) ||
+                !TryAlgorithm(Ask, out var algorithm, out refused) ||
+                !TryKeyUsages(Ask, out var keyUsages, out var extendedKeyUsages, out refused))
+                return refused!;
+
+            var names = (Ask.SubjectAltNames?.DNSNames ?? []).Concat(Ask.SubjectAltNames?.IPAddresses ?? []).ToArray();
+
+            if (names.Length == 0)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          "A ServerCertificate names what the server is reachable as in subjectAltNames: a client checks the name it dialled against them.");
+
+            if (Ask.Replaces is CertificateHash hash)
+            {
+
+                if (IdentityOf(hash, CertificateKind.TLSServerIdentity) is not CertificateEntry replaced)
+                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificate,
+                                                              $"This station has no TLS server identity of serial number {hash.SerialNumber}.");
+
+                // A server key is not replaced (section 6.2): the one named
+                // only says what kind of key the new one is.
+                algorithm ??= KeyAlgorithmOf(replaced);
+
+            }
+
+            var target = $"server:{listener}";
+
+            if (!OCPPConnecting.Enrollments.CanTake(Ask.CertificateType, target))
+                return TooMany();
+
+            var subject = Ask.Subject is CertificateSubject asked && !asked.IsEmpty
+                              ? DistinguishedName(asked)
+                              : names[0];
+
+            if (!Certificates.TryCreateServerKey(listener, algorithm, ServerKey.NoStartYet, null, out var key, out var error, out var notSaved))
+                return CertificateEnrollmentResult.Reject(notSaved ? "InternalError" : CertificateEnrollment.KeyAlgorithmNotSupported,
+                                                          $"No key could be made for the listener '{listeners[0]}': {error}");
+
+            if (!Certificates.TryCreateServerKeyRequest(key.KeyPin,
+                                                        subject,
+                                                        new CertificateRequestAsks(null, null, keyUsages, extendedKeyUsages, names),
+                                                        out var request,
+                                                        out error))
+            {
+                Certificates.Remove(key.CarrierId, out _);
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"No signing request could be made for '{subject}': {error}");
+            }
+
+            if (!KeepWaiting(Ask, target, key.Id))
+            {
+                Certificates.Remove(key.CarrierId, out _);
+                return TooMany();
+            }
+
+            SendLater(Ask, () => SendSigningRequest(Ask, request.CSR));
+
+            Log.Notice($"The CSMS had this station make the server key '{key.Id}' with the key pin {key.KeyPin.ToHex()} for the listener '{listeners[0]}' by EnrollCertificate {Ask.RequestId}, " +
+                       $"for {String.Join(", ", names)}: it is presented once its certificate has come, {WindowText(validFrom, validUntil)}.",
+                       "ocpp", "certificates", "tls", "security");
+
+            return CertificateEnrollmentResult.Accept(key.Id);
+
+        }
+
+        /// <summary>
+        /// The listener of this station a name of the extension "server" means,
+        /// and its port - or null where it has none of that name.
+        /// </summary>
+        private (String Listener, UInt16 Port)? ListenerOf(String Name)
+
+            => Name switch {
+                   "ocpp"   => StationPort is OCPPStationServer door
+                                   ? (StationListener, (door.Settings.TCPPort ?? door.Setup.DefaultTCPPort).ToUInt16())
+                                   : null,
+                   "https"  => (WebServerCertificate.Listener, HTTPPort.ToUInt16()),
+                   _        => null
+               };
+
+        /// <summary>
+        /// The start and the end of a ServerCertificate, as its extension
+        /// "server" gives them - each null where it gives none.
+        /// </summary>
+        private Boolean TryWindowOf(CertificateEnrollmentAsk          Ask,
+                                    out DateTimeOffset?               ValidFrom,
+                                    out DateTimeOffset?               ValidUntil,
+                                    out CertificateEnrollmentResult?  Refused)
+        {
+
+            ValidFrom   = null;
+            ValidUntil  = null;
+            Refused     = null;
+
+            var server = Ask.Extension(CertificateEnrollment.Server);
+
+            foreach (var (name, isStart) in new[] { ("validFrom", true), ("validUntil", false) })
+            {
+
+                if (server?.Properties[name] is not JToken token || token.Type == JTokenType.Null)
+                    continue;
+
+                if (ServerKeyMoment(token) is not DateTimeOffset moment)
+                {
+                    Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                                 $"'{token}' is no {name}: a date and a time in RFC 3339, such as 2027-01-01T00:00:00Z.");
+                    return false;
+                }
+
+                if (isStart) ValidFrom  = moment;
+                else         ValidUntil = moment;
+
+            }
+
+            if (!ServerKey.TryCheckWindow(ValidFrom, ValidUntil, TimeProvider.GetUtcNow(), out var error))
+            {
+                Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension, error);
+                return false;
+            }
+
+            return true;
+
+        }
+
+        private static DateTimeOffset? ServerKeyMoment(JToken Token)
+
+            => Token.Type == JTokenType.Date
+                   ? Token.ToObject<DateTimeOffset>()
+                   : Token.Type == JTokenType.String &&
+                     Token.Value<String>() is String text &&
+                     text.Contains('T', StringComparison.OrdinalIgnoreCase) &&
+                     DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
+                       ? parsed
+                       : null;
+
+        private static String WindowText(DateTimeOffset? ValidFrom, DateTimeOffset? ValidUntil)
+
+            => (ValidFrom  is DateTimeOffset from  ? $"from {from:o}"   : "from then") +
+               (ValidUntil is DateTimeOffset until ? $" until {until:o}" : ", with no end");
+
+        #endregion
+
+        #region (private) ServerCertificateCame(Pending, Identity)
+
+        /// <summary>
+        /// The certificate of an enrolled server key is here: the key takes the
+        /// start and the end the CSMS asked for, and is presented from its start
+        /// on where it is the newest key valid then.
+        /// </summary>
+        private void ServerCertificateCame(PendingEnrollment  Pending,
+                                           CertificateEntry?  Identity)
+        {
+
+            var key = Certificates.ServerKeys(Pending.Target["server:".Length..]).
+                                   FirstOrDefault(one => one.Id == Pending.KeyId);
+
+            if (key is null)
+            {
+                Log.Warning($"The server key '{Pending.KeyId}' of EnrollCertificate {Pending.RequestId} is gone: its certificate is kept, and presented by nothing.",
+                            "ocpp", "certificates", "tls", "security");
+                return;
+            }
+
+            TryWindowOf(Pending.Ask, out var validFrom, out var validUntil, out _);
+
+            if (!Certificates.TrySetServerKeyWindow(key.KeyPin, true, validFrom, true, validUntil, out var changed, out _, out var error))
+            {
+                Log.Warning($"The server key '{key.Id}' of EnrollCertificate {Pending.RequestId} has its certificate, and could not be given its start and end: {error} It waits with no start.",
+                            "ocpp", "certificates", "tls", "security");
+                return;
+            }
+
+            var presented = Certificates.PresentedServerKey(key.Listener)?.KeyPin == key.KeyPin;
+
+            Log.Notice($"The server key '{key.Id}' of EnrollCertificate {Pending.RequestId} has its certificate{(Identity is not null ? $" '{Identity.Id}'" : "")} " +
+                       $"and is valid {CertificateStore.WindowText(changed)}" +
+                       (presented ? $": the listener '{key.Listener}' presents it from the next handshake on." : "."),
+                       "ocpp", "certificates", "tls", "security");
+
+        }
+
+        #endregion
+
+        #region (private) ForgetEnrolledKey(Pending)
+
+        /// <summary>
+        /// Let go of the key of an enrollment that gets no certificate: its
+        /// signing request, or the server key that waits with no start.
+        /// </summary>
+        private void ForgetEnrolledKey(PendingEnrollment Pending)
+        {
+
+            if (CertificateEnrollment.IsSSHKey(Pending.CertificateType))
+                return;
+
+            if (Pending.CertificateType == CertificateEnrollment.ServerCertificate)
+            {
+
+                var key = Certificates.ServerKeys(Pending.Target["server:".Length..]).
+                                       FirstOrDefault(one => one.Id == Pending.KeyId && one.HasNoStartYet);
+
+                if (key is not null)
+                    Certificates.Remove(key.CarrierId, out _);
+
+                return;
+
+            }
+
+            pendingStationCertificates.TryRemove(Pending.KeyId, out _);
+            Certificates.TryRemoveRequest(Pending.KeyId, out _, out _);
+
+        }
+
+        #endregion
+
+
         #region (private) AttachEnrollment(ChargePoint)
 
         /// <summary>
@@ -550,6 +823,23 @@ namespace cloud.charging.open.ChargingStation
 
             }
 
+            var isServer = Pending.CertificateType == CertificateEnrollment.ServerCertificate;
+
+            if (isServer)
+            {
+
+                if (!leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(usage => usage.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Any(oid => oid.Value == "1.3.6.1.5.5.7.3.1")))
+                    return (false, CertificateEnrollment.MissingExtension,
+                            "The certificate does not say it is a TLS server's (serverAuth), and a ServerCertificate was asked for.");
+
+                var leafKeyId = KeyPin.FromSubjectPublicKeyInfo(leaf.PublicKey.ExportSubjectPublicKeyInfo()).ToHex()[..CertificateEntry.IdLength];
+
+                if (leafKeyId != Pending.KeyId)
+                    return (false, "InvalidCertificate",
+                            $"The certificate is not that of the server key {Pending.KeyId} the request {Pending.RequestId} waits with.");
+
+            }
+
             if (!Certificates.TryAnswerRequest(String.Join("\n", chain.Select(certificate => certificate!.ExportCertificatePem())),
                                                out var identity,
                                                out var keyId,
@@ -560,12 +850,16 @@ namespace cloud.charging.open.ChargingStation
                 return (false, notSaved ? "InternalError" : "InvalidCertificate", error);
             }
 
-            if (keyId != Pending.KeyId)
+            // A server key's certificate renews its carrier, and answers no request.
+            if (!isServer && keyId != Pending.KeyId)
                 return (false, "InvalidCertificate",
                         $"The certificate is not that of the key {Pending.KeyId} the request {Pending.RequestId} waits with" +
                         (keyId is not null ? $", but of the key {keyId}, which keeps it." : "."));
 
             OCPPConnecting.Enrollments.Remove(Pending);
+
+            if (isServer)
+                ServerCertificateCame(Pending, identity);
 
             if (identity is null)
             {
@@ -737,11 +1031,8 @@ namespace cloud.charging.open.ChargingStation
                     if (said is null)
                         return;
 
-                    if (OCPPConnecting.Enrollments.TryTake(Ask.RequestId, out var pending) &&
-                        !CertificateEnrollment.IsSSHKey(pending.CertificateType))
-                    {
-                        Certificates.TryRemoveRequest(pending.KeyId, out _, out _);
-                    }
+                    if (OCPPConnecting.Enrollments.TryTake(Ask.RequestId, out var pending))
+                        ForgetEnrolledKey(pending);
 
                     Log.Warning($"The signing request of the {Ask.CertificateType} of EnrollCertificate {Ask.RequestId} was not taken: {said}. The key made for it is gone again.",
                                 "ocpp", "certificates", "security");
@@ -796,11 +1087,7 @@ namespace cloud.charging.open.ChargingStation
         private void LetGoOf(PendingEnrollment Gone)
         {
 
-            if (!CertificateEnrollment.IsSSHKey(Gone.CertificateType))
-            {
-                pendingStationCertificates.TryRemove(Gone.KeyId, out _);
-                Certificates.TryRemoveRequest(Gone.KeyId, out _, out _);
-            }
+            ForgetEnrolledKey(Gone);
 
             Log.Info($"The key {Gone.KeyId} of EnrollCertificate {Gone.RequestId} no longer waits for its certificate.", "ocpp", "certificates", "security");
 
