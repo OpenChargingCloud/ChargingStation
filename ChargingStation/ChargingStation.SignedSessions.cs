@@ -35,6 +35,8 @@ using cloud.charging.open.ChargingStation.Transactions;
 using I18NDictionary      = cloud.charging.open.chargy.I18NDictionary;
 using VerificationResult   = cloud.charging.open.chargy.VerificationResult;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation

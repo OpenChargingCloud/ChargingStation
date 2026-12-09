@@ -42,6 +42,8 @@ using cloud.charging.open.ChargingStation.ISO15118;
 using cloud.charging.open.ChargingStation.Meters;
 using cloud.charging.open.ChargingStation.RFID;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation
@@ -403,7 +405,7 @@ namespace cloud.charging.open.ChargingStation
                 if (Certificates.Get(id) is not CertificateEntry entry || entry.Kind != CertificateKind.TLSIdentity)
                     return (false, $"'{id}' is no TLS identity of the certificate store, so it cannot be shown to the meter to {what}.", false);
 
-                if (!TryLoadIdentity(entry, out var identity))
+                if (!TryLoadMeterIdentity(entry, out var identity))
                     return (false, $"The TLS identity '{entry.Label}' carries no SunSpec role a meter knows, or has no private key, so a meter would not let it {what}.", false);
 
                 identity.Dispose();

@@ -39,6 +39,8 @@ using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 using SignedDataObject   = cloud.charging.open.protocols.WWCP.SignedDataObject;
 using SignerRoleReasons  = cloud.charging.open.protocols.WWCP.SignerRoleReasons;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation
@@ -1006,7 +1008,7 @@ namespace cloud.charging.open.ChargingStation
                 if (!ChargingStation.TryReadModbusQuery(json, $"web:{user.Id}", out var query, out var unreadable))
                     return JSONResponse(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", unreadable)));
 
-                if (query.Function is Meters.ModbusRequest.WriteSingleRegister or Meters.ModbusRequest.WriteMultipleRegisters &&
+                if (query.Function is protocols.WWCP.Node.Modbus.ModbusRequest.WriteSingleRegister or protocols.WWCP.Node.Modbus.ModbusRequest.WriteMultipleRegisters &&
                     !TryAuthorize(Request, Permission.Run(StationAccess.Meters), true, out _, out refused))
                     return refused;
 
@@ -1025,10 +1027,10 @@ namespace cloud.charging.open.ChargingStation
             }
 
             if (!Configuration.MeterConfiguration.TryReadEVSE(json, "modbus", out var evse, out var error) ||
-                !Meters.ModbusRequest.TryParse(json, out var modbus, out error))
+                !protocols.WWCP.Node.Modbus.ModbusRequest.TryParse(json, out var modbus, out error))
                 return JSONResponse(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", error)));
 
-            if (modbus.Operation == Meters.ModbusOperation.Write &&
+            if (modbus.Operation == protocols.WWCP.Node.Modbus.ModbusOperation.Write &&
                 !TryAuthorize(Request, Permission.Run(StationAccess.Meters), true, out _, out refused))
                 return refused;
 
@@ -1036,7 +1038,7 @@ namespace cloud.charging.open.ChargingStation
                 return JSONResponse(Request, HTTPStatusCode.NotFound,
                                     new JObject(new JProperty("error", $"No meter is read at EVSE {evse}, so there is nothing to ask.")));
 
-            if (modbus.Operation == Meters.ModbusOperation.Write)
+            if (modbus.Operation == protocols.WWCP.Node.Modbus.ModbusOperation.Write)
                 Log.Notice($"'{user.Id}' asks the meter of EVSE {evse}: {modbus}.", "meter", "modbus", "web");
 
             return JSONResponse(Request, HTTPStatusCode.OK, await asking);

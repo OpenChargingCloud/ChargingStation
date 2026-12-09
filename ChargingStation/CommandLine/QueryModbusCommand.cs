@@ -25,6 +25,8 @@ using cloud.charging.open.protocols.WWCP.Node.Web;
 using cloud.charging.open.ChargingStation.Meters;
 using cloud.charging.open.ChargingStation.Web;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation.CommandLine

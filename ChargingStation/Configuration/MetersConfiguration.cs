@@ -26,6 +26,8 @@ using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.ChargingStation.EVSEs;
 using cloud.charging.open.ChargingStation.Meters;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation.Configuration
@@ -80,7 +82,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// <summary>
         /// The longest the id of an identity may be written.
         /// </summary>
-        public const Int32  MaxIdentityLength  = 64;
+        public const Int32  MaxIdentityLength  = MeterSettings.MaxIdentityLength;
 
         /// <summary>
         /// The most bytes a tariff text may have: what the session model of a
@@ -120,36 +122,16 @@ namespace cloud.charging.open.ChargingStation.Configuration
             if (!TryReadEVSE(JSON, Path, out var evse, out Error))
                 return false;
 
-            if (!MeterEndpoint.TryParse(JSON, Path, out var endpoint, out Error))
+            // How it is read, as every kind of node says it (WWCP_Node).
+            if (!MeterSettings.TryParse(JSON, Path, out var settings, out Error))
                 return false;
-
-            if (!ServerPins.TryParse(JSON, Path, out var pins, out Error))
-                return false;
-
-            String? read  = null;
-            String? write = null;
-
-            if (JSON["identities"] is JToken identitiesToken && identitiesToken.Type != JTokenType.Null)
-            {
-
-                if (identitiesToken is not JObject identities)
-                {
-                    Error = $"'{Path}.identities' must be an object: the id of the TLS identity shown to read, and of the one shown to write.";
-                    return false;
-                }
-
-                if (!TryReadIdentity(identities, "read",  Path, out read,  out Error) ||
-                    !TryReadIdentity(identities, "write", Path, out write, out Error))
-                    return false;
-
-            }
 
             if (!TryReadText(JSON, "tariffText", Path, MaxTariffBytes, false, out var tariff, out Error) ||
                 !TryReadText(JSON, "evseId",     Path, MaxEVSEIdBytes, true,  out var evseId, out Error))
                 return false;
 
-            if (endpoint is not null)
-                Meter = new MeterConfiguration(evse, endpoint, pins, read, write, tariff, evseId);
+            if (settings is not null)
+                Meter = new MeterConfiguration(evse, settings.Endpoint, settings.Pins, settings.ReadIdentity, settings.WriteIdentity, tariff, evseId);
 
             return true;
 
@@ -238,36 +220,6 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
         #endregion
 
-        #region (private static) TryReadIdentity(Identities, Name, Path, out Id, out Error)
-
-        private static Boolean TryReadIdentity(JObject                           Identities,
-                                               String                            Name,
-                                               String                            Path,
-                                               out String?                       Id,
-                                               [NotNullWhen(false)] out String?  Error)
-        {
-
-            Id    = null;
-            Error = null;
-
-            if (Identities[Name] is not JToken token || token.Type == JTokenType.Null)
-                return true;
-
-            var text = token.Type == JTokenType.String ? token.Value<String>()!.Trim() : null;
-
-            if (text is null || text.Length > MaxIdentityLength || text.Any(Char.IsWhiteSpace))
-            {
-                Error = $"'{Path}.identities.{Name}' must be the id of a TLS identity of the certificate store.";
-                return false;
-            }
-
-            Id = text.Length == 0 ? null : text.ToLowerInvariant();
-            return true;
-
-        }
-
-        #endregion
-
 
         #region SameReadingAs(Other)
 
@@ -278,10 +230,18 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// </summary>
         public Boolean SameReadingAs(MeterConfiguration? Other)
 
-            => Other is not null                                                          &&
-               Endpoint == Other.Endpoint                                                 &&
-               (Pins ?? ServerPins.None).SameAs(Other.Pins)                               &&
-               String.Equals(ReadIdentity, Other.ReadIdentity, StringComparison.OrdinalIgnoreCase);
+            => Settings.SameReadingAs(Other?.Settings);
+
+        #endregion
+
+        #region Settings
+
+        /// <summary>
+        /// How the meter is read, as every kind of node says it - without the
+        /// EVSE, the tariff and the EVSE id, which are the station's.
+        /// </summary>
+        public MeterSettings Settings
+            => new (Endpoint, Pins, ReadIdentity, WriteIdentity);
 
         #endregion
 
@@ -295,21 +255,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             var json = new JObject(new JProperty("evse", EVSE));
 
-            Endpoint.WriteInto(json);
-
-            if (ReadIdentity is not null || WriteIdentity is not null)
-            {
-
-                var identities = new JObject();
-
-                if (ReadIdentity  is not null) identities["read"]  = ReadIdentity;
-                if (WriteIdentity is not null) identities["write"] = WriteIdentity;
-
-                json["identities"] = identities;
-
-            }
-
-            Pins?.WriteInto(json);
+            Settings.WriteInto(json);
 
             if (TariffText is not null) json["tariffText"] = TariffText;
             if (EVSEId     is not null) json["evseId"]     = EVSEId;

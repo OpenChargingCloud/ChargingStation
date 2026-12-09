@@ -34,6 +34,8 @@ using cloud.charging.open.ChargingStation.Meters;
 
 using URL = org.GraphDefined.Vanaheimr.Hermod.HTTP.URL;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation
@@ -187,7 +189,7 @@ namespace cloud.charging.open.ChargingStation
 
                     else if (named is not null)
                     {
-                        if (!TryLoadIdentity(named, out var shown, AnyRole: true))
+                        if (!TryLoadMeterIdentity(named, out var shown, AnyRole: true))
                             return ModbusQueryResult.Rejected(ModbusQueryRefusals.UnknownIdentity, $"The TLS identity '{named.Label}' has no private key this station can show.", Query.EVSE);
                         using (shown)
                             if (!MayWrite(shown.Role))
@@ -311,7 +313,7 @@ namespace cloud.charging.open.ChargingStation
                     if (Named is not null)
                     {
                         source = "Named";
-                        if (!TryLoadIdentity(Named, out identity, AnyRole: true))
+                        if (!TryLoadMeterIdentity(Named, out identity, AnyRole: true))
                             return ModbusQueryResult.Rejected(ModbusQueryRefusals.UnknownIdentity, $"The TLS identity '{Named.Label}' has no private key this station can show.", EVSE);
                     }
                     else

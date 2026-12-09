@@ -34,6 +34,8 @@ using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.Meters;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation
@@ -152,190 +154,23 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Whom this station is to the meter of an EVSE for a read or a write,
-        /// right now - or why it is nobody.
+        /// right now - or why it is nobody (see <see cref="WWCPNode.MeterIdentityFor"/>).
         /// </summary>
-        /// <remarks>
-        /// Read anew for every connection, with its private key and the CAs its
-        /// file holds beside it; whoever asks disposes of it.
-        /// </remarks>
         public IdentityChoice IdentityFor(Byte             EVSE,
                                           ModbusOperation  Operation)
         {
 
-            var meter      = metersFile.MeterOf(EVSE);
-            var configured = Operation == ModbusOperation.Read
-                                 ? meter?.ReadIdentity
-                                 : meter?.WriteIdentity;
-            var what       = Operation == ModbusOperation.Read ? "read" : "write";
+            var meter = metersFile.MeterOf(EVSE);
 
-            if (configured is null)
-            {
-
-                if (Operation == ModbusOperation.Write)
-                    return new IdentityChoice(null, $"No TLS identity is configured to write to the meter of {V2GLabelOf(EVSE)}, so nothing is written to it. The Meters page says which one may.");
-
-                return LeastIdentityThatMayRead() is MeterIdentity least
-                           ? new IdentityChoice(least, null)
-                           : new IdentityChoice(null, "There is no TLS identity in this station's certificate store whose certificate carries a SunSpec role, so there is nothing to show the meter. " +
-                                                      "Import one, with the role the meter lets read - ReadOnlySunSpec is enough.");
-
-            }
-
-            if (Certificates.Get(configured) is not CertificateEntry entry || entry.Kind != CertificateKind.TLSIdentity)
-                return new IdentityChoice(null, $"The TLS identity '{configured}' configured to {what} the meter of {V2GLabelOf(EVSE)} is not in the certificate store.");
-
-            if (!entry.IsUsable)
-                return new IdentityChoice(null, $"The TLS identity '{entry.Label}' configured to {what} the meter of {V2GLabelOf(EVSE)} is switched off or not valid now.");
-
-            return TryLoadIdentity(entry, out var identity)
-                       ? new IdentityChoice(identity, null)
-                       : new IdentityChoice(null, $"The TLS identity '{entry.Label}' configured to {what} the meter of {V2GLabelOf(EVSE)} carries no SunSpec role a meter knows, or has no private key.");
+            return MeterIdentityFor(Operation == ModbusOperation.Read
+                                        ? meter?.ReadIdentity
+                                        : meter?.WriteIdentity,
+                                    Operation,
+                                    $"the meter of {V2GLabelOf(EVSE)}");
 
         }
 
         #endregion
-
-        #region LeastIdentityThatMayRead()
-
-        /// <summary>
-        /// The TLS identity of the store that carries the least SunSpec role,
-        /// or null where none does.
-        /// </summary>
-        public MeterIdentity? LeastIdentityThatMayRead()
-        {
-
-            MeterIdentity? best = null;
-
-            foreach (var entry in Certificates.UsableByKind(CertificateKind.TLSIdentity))
-            {
-
-                if (!TryLoadIdentity(entry, out var identity))
-                    continue;
-
-                if (best is null || RankOf(identity.Role) < RankOf(best.Role))
-                {
-                    best?.Dispose();
-                    best = identity;
-                }
-                else
-                    identity.Dispose();
-
-            }
-
-            return best;
-
-        }
-
-        /// <summary>
-        /// The least that may read first - SunSpec lists them that way: a
-        /// station that reads a meter has no business holding the role that may
-        /// reset its counters.
-        /// </summary>
-        private static Int32 RankOf(String Role)
-
-            => Array.IndexOf([.. SunSpecRoles.AllMandatory], Role) is Int32 rank and >= 0
-                   ? rank
-                   : Int32.MaxValue;
-
-        #endregion
-
-        #region (private) TryLoadIdentity(Entry, out Identity)
-
-        /// <summary>
-        /// One TLS identity of the store, where its certificate carries a
-        /// SunSpec role a meter knows and its file has the private key.
-        /// </summary>
-        private Boolean TryLoadIdentity(CertificateEntry                         Entry,
-                                        [NotNullWhen(true)] out MeterIdentity?   Identity,
-                                        Boolean                                  AnyRole   = false)
-        {
-
-            Identity = null;
-
-            X509Certificate2Collection collection;
-
-            try
-            {
-                // On Windows into a key store of the user's for as long as it is
-                // held: SChannel will not show a certificate whose key is in no
-                // store, and a key read from a file is in none.
-                collection = X509CertificateLoader.LoadPkcs12CollectionFromFile(
-                                 Certificates.FullPath(Entry),
-                                 null,
-                                 OperatingSystem.IsWindows()
-                                     ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
-                                     : X509KeyStorageFlags.EphemeralKeySet
-                             );
-            }
-            catch
-            {
-                return false;
-            }
-
-            var leaf = collection.FirstOrDefault(certificate => certificate.HasPrivateKey);
-            var role = leaf is null ? null : RoleExtractor.TryExtractRole(leaf);
-
-            if (leaf is null || (!AnyRole && !SunSpecRoles.IsMandatoryRole(role)))
-            {
-                foreach (var certificate in collection)
-                    certificate.Dispose();
-                return false;
-            }
-
-            Identity = new MeterIdentity(
-                           leaf,
-                           [.. collection.Where(certificate => !ReferenceEquals(certificate, leaf))],
-                           role ?? "",
-                           Entry.Label,
-                           Entry.Id
-                       );
-
-            return true;
-
-        }
-
-        #endregion
-
-        #region MeterIdentitiesJSON()
-
-        /// <summary>
-        /// The TLS identities of the store a meter can be shown, with the role
-        /// each carries - what the Meters page offers to read and to write with.
-        /// </summary>
-        public JArray MeterIdentitiesJSON()
-        {
-
-            var identities = new JArray();
-
-            foreach (var entry in Certificates.ByKind(CertificateKind.TLSIdentity))
-            {
-
-                String? role = null;
-
-                if (Certificates.TryLoad(entry, out var certificate, out _))
-                    using (certificate)
-                        role = RoleExtractor.TryExtractRole(certificate);
-
-                if (!SunSpecRoles.IsMandatoryRole(role))
-                    continue;
-
-                identities.Add(new JObject(
-                                   new JProperty("id",        entry.Id),
-                                   new JProperty("label",     entry.Label),
-                                   new JProperty("role",      role),
-                                   new JProperty("subject",   entry.Subject),
-                                   new JProperty("notAfter",  entry.NotAfter.ToString("o")),
-                                   new JProperty("usable",    entry.IsUsable)
-                               ));
-
-            }
-
-            return identities;
-
-        }
-
-        #endregion
-
 
         #region (private) ExchangeOverTheMeterConnection(URL, Unit, Request, CancellationToken)
 
@@ -443,47 +278,25 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) JudgeMeter(EVSE, Endpoint, Certificate, Chain, PolicyErrors)
+        #region (private) JudgeMeterOf(EVSE, Endpoint, Certificate, Chain, PolicyErrors)
 
         /// <summary>
-        /// Whether to go ahead with the certificate a meter showed, as the node
-        /// judges every server it connects to - and with what the meter's entry
-        /// holds it to, and learns.
+        /// Whether to go ahead with the certificate the meter of an EVSE showed,
+        /// as the node judges every meter (see <see cref="WWCPNode.JudgeMeter"/>) -
+        /// with what its entry holds it to, and learns.
         /// </summary>
-        private MeterJudgement JudgeMeter(Byte               EVSE,
-                                          MeterEndpoint      Endpoint,
-                                          X509Certificate2?  Certificate,
-                                          X509Chain?         Chain,
-                                          SslPolicyErrors    PolicyErrors)
-        {
+        private MeterJudgement JudgeMeterOf(Byte               EVSE,
+                                            MeterEndpoint      Endpoint,
+                                            X509Certificate2?  Certificate,
+                                            X509Chain?         Chain,
+                                            SslPolicyErrors    PolicyErrors)
 
-            // What it showed, to judge it again without a connection where a
-            // root is to be taken away (white paper "Secure Modbus", 9.2).
-            KeepWhatAMeterShowed(Endpoint.Server, Certificate, Chain, PolicyErrors);
-
-            var judgement = JudgeServer(MeterCertificateUsage,
-                                        Endpoint.Server,
-                                        metersFile.MeterOf(EVSE)?.Pins,
-                                        Certificate,
-                                        Chain,
-                                        PolicyErrors,
-                                        Evidence:  true,
-                                        Learn:     (what, fingerprint) => LearnMeterPin(EVSE, Endpoint, what, fingerprint));
-
-            // Every step that refused it, and not only the last: "refused, as
-            // its configuration says" says nothing without what it was held to
-            // and what it showed.
-            var refusals = judgement.Steps.Where (step => step.Level == "error").
-                                           Select(step => step.Text).
-                                           ToArray();
-
-            return new MeterJudgement(
-                       judgement.Accepted,
-                       judgement.Outcome,
-                       refusals.Length > 0 ? String.Join(" ", refusals) : null
-                   );
-
-        }
+            => JudgeMeter(Endpoint,
+                          metersFile.MeterOf(EVSE)?.Pins,
+                          Certificate,
+                          Chain,
+                          PolicyErrors,
+                          (what, fingerprint) => LearnMeterPin(EVSE, Endpoint, what, fingerprint));
 
         #endregion
 
@@ -591,7 +404,7 @@ namespace cloud.charging.open.ChargingStation
                                endpoint,
                                V2GLabelOf(evse),
                                operation => IdentityFor(evse, operation),
-                               (certificate, chain, errors) => JudgeMeter(evse, endpoint, certificate, chain, errors),
+                               (certificate, chain, errors) => JudgeMeterOf(evse, endpoint, certificate, chain, errors),
                                Log,
                                TimeProvider,
                                MeterReadInterval,

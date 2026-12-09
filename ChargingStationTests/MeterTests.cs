@@ -35,6 +35,8 @@ using I18NString  = org.GraphDefined.Vanaheimr.Illias.I18NString;
 using URL         = org.GraphDefined.Vanaheimr.Hermod.HTTP.URL;
 using CSMS        = cloud.charging.open.ChargingStation.Tests.TalkingToTheCSMSTests.CSMS;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation.Tests

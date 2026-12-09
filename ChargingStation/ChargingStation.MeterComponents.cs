@@ -33,6 +33,8 @@ using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.Meters;
 
+using cloud.charging.open.protocols.WWCP.Node.Modbus;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation
@@ -309,7 +311,7 @@ namespace cloud.charging.open.ChargingStation
                     if (Certificates.Get(id) is not CertificateEntry entry || entry.Kind != CertificateKind.TLSIdentity)
                         return Fail($"'{id}' is no TLS identity of the certificate store, so it cannot be shown to the meter to {what}.", out Error);
 
-                    if (!TryLoadIdentity(entry, out var identity))
+                    if (!TryLoadMeterIdentity(entry, out var identity))
                         return Fail($"The TLS identity '{entry.Label}' carries no SunSpec role a meter knows, or has no private key, so a meter would not let it {what}.", out Error);
 
                     identity.Dispose();
