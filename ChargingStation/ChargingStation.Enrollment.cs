@@ -22,6 +22,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.PKI;
 using org.GraphDefined.Vanaheimr.Hermod.Modbus;
@@ -31,6 +32,7 @@ using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.WWCP.Node.Web;
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 
 using cloud.charging.open.protocols.OCPP;
 using cloud.charging.open.protocols.OCPP.Node;
@@ -77,7 +79,11 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.ChargingStationCertificate,
                   CertificateEnrollment.ModbusTLSClientCertificate,
                   CertificateEnrollment.ServerCertificate,
-                  CertificateEnrollment.SSHKey
+                  CertificateEnrollment.SSHKey,
+                  CertificateEnrollment.LogUploadSSHKey,
+                  CertificateEnrollment.FirmwareDownloadSSHKey,
+                  CertificateEnrollment.LogUploadClientCertificate,
+                  CertificateEnrollment.FirmwareDownloadClientCertificate
               ];
 
         /// <summary>
@@ -97,7 +103,8 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.KeyUsage,
                   CertificateEnrollment.ModbusTLS,
                   CertificateEnrollment.Server,
-                  CertificateEnrollment.SSH
+                  CertificateEnrollment.SSH,
+                  CertificateEnrollment.FileServer
               ];
 
         /// <summary>
@@ -124,6 +131,8 @@ namespace cloud.charging.open.ChargingStation
                    CertificateEnrollment.ModbusTLS   => CertificateType == CertificateEnrollment.ModbusTLSClientCertificate,
                    CertificateEnrollment.Server      => CertificateType == CertificateEnrollment.ServerCertificate,
                    CertificateEnrollment.SSH         => CertificateType == CertificateEnrollment.SSHKey,
+                   CertificateEnrollment.FileServer  => CertificateType is CertificateEnrollment.LogUploadSSHKey            or CertificateEnrollment.FirmwareDownloadSSHKey or
+                                                                           CertificateEnrollment.LogUploadClientCertificate or CertificateEnrollment.FirmwareDownloadClientCertificate,
                    _                                 => false
                };
 
@@ -155,6 +164,10 @@ namespace cloud.charging.open.ChargingStation
                        CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate  (Ask)),
                        CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate (Ask)),
                        CertificateEnrollment.SSHKey                      => Task.FromResult(EnrollSSHKey            (Ask)),
+                       CertificateEnrollment.LogUploadSSHKey             => Task.FromResult(EnrollFileServerSSHKey  (Ask)),
+                       CertificateEnrollment.FirmwareDownloadSSHKey      => Task.FromResult(EnrollFileServerSSHKey  (Ask)),
+                       CertificateEnrollment.LogUploadClientCertificate        => Task.FromResult(EnrollFileServerClientCertificate(Ask)),
+                       CertificateEnrollment.FirmwareDownloadClientCertificate => Task.FromResult(EnrollFileServerClientCertificate(Ask)),
                        _                                                 => Refused(CertificateEnrollment.UnknownCertificateType,
                                                                                     $"This station enrolls no {Ask.CertificateType}.")
                    };
@@ -440,6 +453,179 @@ namespace cloud.charging.open.ChargingStation
             });
 
             return CertificateEnrollmentResult.Accept(target);
+
+        }
+
+        #endregion
+
+
+        #region (private) EnrollFileServerSSHKey(Ask)
+
+        /// <summary>
+        /// A new key of one login at one of this station's file servers - a
+        /// LogUploadSSHKey or a FirmwareDownloadSSHKey (section 5.2): made at
+        /// once, shown in SignSSHKey with the peer, the login and the request
+        /// id, and used once SSHKeySigned confirms it under that request id. A
+        /// key that is in use stays in use until then, and is offered second
+        /// afterwards until a transfer has worked with the new one ("SFTP for
+        /// Logfile Uploads and Firmware Downloads", section 9.3).
+        /// </summary>
+        /// <remarks>
+        /// A file server is allowed uploads and downloads, not logs or firmware:
+        /// where one login serves both, the two types name the same key, and
+        /// either rotates it. The type says only which way the key is for, and
+        /// a file server that is not used that way is refused.
+        /// </remarks>
+        private CertificateEnrollmentResult EnrollFileServerSSHKey(CertificateEnrollmentAsk Ask)
+        {
+
+            if (Ask.Version != OCPPVersion.OCPP2_1)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificateType,
+                                                          "This station shows its SSH keys in SignSSHKey of OCPP 2.1 only.");
+
+            if (Ask.Extension(CertificateEnrollment.FileServer) is not EnrollmentExtension fileServer ||
+                fileServer.Text("peer")  is not String peer  ||
+                fileServer.Text("login") is not String loginText)
+            {
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"A {Ask.CertificateType} names the file server and the login in the extension '{CertificateEnrollment.FileServer}': peer and login.");
+            }
+
+            if (FileServers.FirstOrDefault(server => String.Equals(server.Id, peer, StringComparison.OrdinalIgnoreCase)) is not SSHFileServer server)
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"'{peer}' is no file server of this station: an SSH peer whose FileTransfers are set.");
+
+            if (User_Id.TryParse(loginText) is not User_Id login || !FileTransferLogins(server.Id).Contains(login))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"'{loginText}' is no login of the file server '{server.Id}': {String.Join(", ", FileTransferLogins(server.Id))}.");
+
+            var (direction, way) = Ask.CertificateType == CertificateEnrollment.LogUploadSSHKey
+                                       ? (FileTransferDirections.Upload,   "uploads")
+                                       : (FileTransferDirections.Download, "downloads");
+
+            if (!server.FileTransfers.Allows(direction))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          $"The file server '{server.Id}' is not used for {way}, which a {Ask.CertificateType} is for.");
+
+            if (Ask.KeyAlgorithm is not null and not "ed25519")
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.KeyAlgorithmNotSupported,
+                                                          "This station's SSH keys are Ed25519 keys: ed25519.");
+
+            var target = $"sftp:{server.Id}:{login}";
+
+            if (!KeepWaiting(Ask, target, target))
+                return TooMany();
+
+            if (RotateFileTransferKey(server.Id, login, out var error) is null)
+            {
+                OCPPConnecting.Enrollments.TryTake(Ask.RequestId, out _);
+                return CertificateEnrollmentResult.Reject("InternalError", error ?? "No key could be made.");
+            }
+
+            SendLater(Ask, async () => {
+
+                var response = await OCPPConnecting.ShowFileTransferKey(server.Id,
+                                                                        login,
+                                                                        $"its CSMS asked for it by EnrollCertificate {Ask.RequestId}",
+                                                                        Ask.RequestId);
+
+                return response is null
+                           ? "the key could not be shown"
+                           : response.Status != OCPPv2_1.GenericStatus.Accepted
+                                 ? OCPPv2_1.GenericStatusExtensions.AsText(response.Status)
+                                 : null;
+
+            });
+
+            return CertificateEnrollmentResult.Accept(target);
+
+        }
+
+        #endregion
+
+
+        #region (private) EnrollFileServerClientCertificate(Ask)
+
+        /// <summary>
+        /// A TLS client certificate for this station's uploads of logs, or its
+        /// downloads of firmware - a LogUploadClientCertificate or a
+        /// FirmwareDownloadClientCertificate (section 6.3): shown to an https
+        /// file server that asks for one, to every one or to the hosts of the
+        /// extension "file-server", once its certificate comes. The one it
+        /// replaces is kept, and tried once more where the new one is refused,
+        /// until a transfer has worked with the new one.
+        /// </summary>
+        /// <remarks>
+        /// ftps:// is not spoken by this station: the certificate is shown over
+        /// https:// only.
+        /// </remarks>
+        private CertificateEnrollmentResult EnrollFileServerClientCertificate(CertificateEnrollmentAsk Ask)
+        {
+
+            var direction = Ask.CertificateType == CertificateEnrollment.LogUploadClientCertificate
+                                ? FileTransferDirections.Upload
+                                : FileTransferDirections.Download;
+
+            var hosts     = Ask.Extension(CertificateEnrollment.FileServer) is EnrollmentExtension fileServer &&
+                            fileServer.Properties["hosts"] is not null
+                                ? fileServer.Texts("hosts")
+                                : [];
+
+            if (hosts is null || hosts.Any(host => host.Length == 0 || host.Length > 255 || host.Any(Char.IsWhiteSpace)))
+                return CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
+                                                          "The hosts of the extension 'file-server' are an array of host names.");
+
+            if (!TryAlgorithm(Ask, out var algorithm, out var refused) ||
+                !TryKeyUsages(Ask, out var keyUsages, out var extendedKeyUsages, out refused))
+                return refused!;
+
+            var before = Certificates.Get(FileTransferClientCertificateOf(direction)?.Identity, CertificateKind.TLSIdentity);
+
+            if (Ask.Replaces is CertificateHash hash)
+            {
+
+                if (IdentityOf(hash, CertificateKind.TLSIdentity) is not CertificateEntry replaced)
+                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificate,
+                                                              $"This station has no TLS identity of serial number {hash.SerialNumber}.");
+
+                before = replaced;
+
+            }
+
+            var target  = $"filetransfer:{(direction == FileTransferDirections.Upload ? "upload" : "download")}";
+
+            if (!OCPPConnecting.Enrollments.CanTake(Ask.CertificateType, target))
+                return TooMany();
+
+            var subject = WithMoreOf(before?.Subject ?? cs02.Id.ToString(), Ask.Subject);
+
+            if (!Certificates.TryCreateRequest(CertificateKind.TLSIdentity,
+                                               subject,
+                                               algorithm ?? KeyAlgorithmOf(before),
+                                               new CertificateRequestAsks(null, null, keyUsages, extendedKeyUsages),
+                                               null,
+                                               $"{Ask.CertificateType} (EnrollCertificate {Ask.RequestId})",
+                                               out var request,
+                                               out var error,
+                                               out var notSaved))
+            {
+                return CertificateEnrollmentResult.Reject(notSaved ? "InternalError" : CertificateEnrollment.InvalidExtension,
+                                                          $"No key could be made for '{subject}': {error}");
+            }
+
+            if (!KeepWaiting(Ask, target, request.Id))
+            {
+                Certificates.TryRemoveRequest(request.Id, out _, out _);
+                return TooMany();
+            }
+
+            SendLater(Ask, () => SendSigningRequest(Ask, request.CSR));
+
+            Log.Notice($"The CSMS had this station make the key {request.Id} of the client certificate of its {(direction == FileTransferDirections.Upload ? "uploads" : "downloads")} by EnrollCertificate {Ask.RequestId}: " +
+                       $"https file servers that ask for one are shown it once it comes{(hosts.Count > 0 ? $" - {String.Join(", ", hosts)} only" : "")}.",
+                       "ocpp", "certificates", "filetransfer", "security");
+
+            return CertificateEnrollmentResult.Accept(request.Id);
 
         }
 
@@ -825,6 +1011,16 @@ namespace cloud.charging.open.ChargingStation
 
             var isServer = Pending.CertificateType == CertificateEnrollment.ServerCertificate;
 
+            var forFileTransfers = Pending.CertificateType is CertificateEnrollment.LogUploadClientCertificate or CertificateEnrollment.FirmwareDownloadClientCertificate;
+
+            if (forFileTransfers &&
+                leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().FirstOrDefault() is X509EnhancedKeyUsageExtension usages &&
+                !usages.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Any(oid => oid.Value == "1.3.6.1.5.5.7.3.2"))
+            {
+                return (false, CertificateEnrollment.MissingExtension,
+                        $"The certificate does not say it is a TLS client's (clientAuth), and a {Pending.CertificateType} was asked for.");
+            }
+
             if (isServer)
             {
 
@@ -871,6 +1067,21 @@ namespace cloud.charging.open.ChargingStation
             Log.Notice($"CertificateSigned brought the certificate of the key {keyId} enrolled by EnrollCertificate {Pending.RequestId}: the identity '{identity.Id}'" +
                        (warnings.Count > 0 ? $" ({String.Join(" ", warnings)})" : "") + ".",
                        "ocpp", "certificates", "security");
+
+            if (forFileTransfers)
+            {
+
+                var direction = Pending.CertificateType == CertificateEnrollment.LogUploadClientCertificate
+                                    ? FileTransferDirections.Upload
+                                    : FileTransferDirections.Download;
+
+                var hosts     = Pending.Ask.Extension(CertificateEnrollment.FileServer)?.Texts("hosts") ?? [];
+
+                if (!TrySetFileTransferClientCertificate(direction, identity.Id, hosts, out var notShown))
+                    Log.Warning($"The identity '{identity.Id}' enrolled by EnrollCertificate {Pending.RequestId} is not shown to file servers: {notShown}",
+                                "ocpp", "certificates", "filetransfer", "security");
+
+            }
 
             if (Pending.CertificateType == CertificateEnrollment.ModbusTLSClientCertificate)
             {
