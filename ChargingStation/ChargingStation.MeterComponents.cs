@@ -28,6 +28,7 @@ using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
+using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.ChargingStation.Configuration;
@@ -58,14 +59,23 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Give the OCPP 2.1 node its ModbusTLSClientController: one for each
-        /// EVSE it was built with, and the one without a name.
+        /// EVSE it was built with, and the one without a name - and the OCPP
+        /// 1.6 node the configuration keys of the meters.
         /// </summary>
         /// <remarks>
         /// The node is built anew whenever the EVSEs change, so its instances
-        /// follow them.
+        /// follow them. The configuration keys of OCPP 1.6, "meters.<n>.*",
+        /// stand for the same variables and are read from the same source
+        /// (white paper "Secure Modbus", section 9.6).
         /// </remarks>
-        private void AttachTheMeterComponents(OCPPv2_1.CS.TestChargingStationNode Node)
+        private void AttachTheMeterComponents(OCPPv1_6.TestChargePointNode         ChargePoint,
+                                              OCPPv2_1.CS.TestChargingStationNode  Node)
         {
+
+            ChargePoint.AddConfigurationKeySource(new protocols.OCPP.Node.ModbusTLSClientKeys16(
+                                                      new MeterSource(this),
+                                                      line => Log.Info(line, "meter", "ocpp", "configuration")
+                                                  ));
 
             var shown = Node.GetComponentConfigs(nameof(OCPPv2_1.ModbusTLSClientController)).
                              OfType<OCPPv2_1.ModbusTLSClientController>().

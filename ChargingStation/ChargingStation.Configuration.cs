@@ -2009,9 +2009,10 @@ namespace cloud.charging.open.ChargingStation
             ShareTheSignerRolesWith(chargePoint);
 
             // Where the meter of each EVSE is read, and as whom, is in the
-            // Device Model as ModbusTLSClientController - see
+            // Device Model as ModbusTLSClientController, and in the keys
+            // "meters.<n>.*" of OCPP 1.6 - see
             // ChargingStation.MeterComponents.cs.
-            AttachTheMeterComponents(chargingStation);
+            AttachTheMeterComponents(chargePoint, chargingStation);
 
             // What the owner of a transaction is told of the meter while it
             // runs: MeterValueSampleInterval and MeterValuesSampledData of
