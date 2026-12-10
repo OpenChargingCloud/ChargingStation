@@ -88,7 +88,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// The configuration file as it is on the disk now.
         /// </summary>
         private JObject File
-            => JObject.Parse(System.IO.File.ReadAllText(Path.Combine(Directory, "configuration.json")));
+            => TheConfigurationFile.In(Directory);
 
         private static Task<HttpResponseMessage> Put(HttpClient           HTTP,
                                                      params JProperty[]   Properties)

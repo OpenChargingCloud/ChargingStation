@@ -577,7 +577,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => StatusOf(id) == "connected", "Being connected again", () => $"{StatusOf(id)}: {SaidOf(id)}");
 
             // And the file says what the station does.
-            var file = JObject.Parse(File.ReadAllText(Path.Combine(directory, "configuration.json")));
+            var file = TheConfigurationFile.In(directory);
 
             Assert.That(file["webSocketServer"]!.ToString(Formatting.None), Is.EqualTo($"{{\"enabled\":true,\"port\":{port.ToUInt16()}}}"));
 

@@ -559,6 +559,14 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => IsConnected(connection) && csms!.Shown.Length > 0 && csms.Requests("BootNotification").Length > 0,
                         "Connecting with the certificate it was commissioned with");
 
+            // And accepted, as the station has it: the CSMS has seen the
+            // BootNotification before the station has its answer, which it
+            // writes down beside the connection - with a new "since". Read
+            // before that, "since" changes with no new connection.
+            await Until(() => station!.RegistrationStateOf(connection) == "Accepted" &&
+                              station.ConnectionStates[connection].Said.StartsWith("Connected;", StringComparison.Ordinal),
+                        "Being accepted by the CSMS");
+
             Assert.That(csms!.Shown.Last(), Is.EqualTo(certificate.SerialNumber));
 
             return (connection, keyId, certificate);

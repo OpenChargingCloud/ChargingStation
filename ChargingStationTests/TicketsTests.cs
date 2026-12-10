@@ -647,7 +647,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(Station.LimitsOf(EMSP),      Is.Null, "the limits were not replaced all at once");
             });
 
-            var file        = JObject.Parse(File.ReadAllText(Path.Combine(Directory, "configuration.json")));
+            var file        = TheConfigurationFile.In(Directory);
 
             Assert.That(file["tickets"]?["limits"]?["DE*XYZ"]?["kW"]?.AsDecimal(), Is.EqualTo(3.7m), file.ToString());
 

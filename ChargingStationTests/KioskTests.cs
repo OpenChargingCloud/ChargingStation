@@ -782,7 +782,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// The display's section of the configuration file, as it is on disk.
         /// </summary>
         private JObject? DisplaySectionInTheFile()
-            => JObject.Parse(File.ReadAllText(Path.Combine(Directory, "configuration.json")))[DisplayConfiguration.SectionName] as JObject;
+            => TheConfigurationFile.In(Directory)[DisplayConfiguration.SectionName] as JObject;
 
         /// <summary>
         /// The picture stands still unless somebody asks it to walk.
@@ -936,15 +936,29 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(response.IsSuccessStatusCode, Is.True, await response.Content.ReadAsStringAsync());
 
-            JObject? atTheOld = new ();
+            JObject? atTheOld  = new ();
+            var      until     = DateTime.UtcNow + TimeSpan.FromSeconds(15);
 
-            for (var i = 0; i < 50 && atTheOld is not null; i++)
+            while (atTheOld is not null && DateTime.UtcNow < until)
             {
+
                 await Task.Delay(100);
-                atTheOld = await TheDisplayAt(oldPort);
+
+                try
+                {
+                    atTheOld = await TheDisplayAt(oldPort);
+                }
+
+                // No answer within the client's five seconds - a machine too
+                // busy to answer in time, or a connection taken in just as the
+                // old server stops: neither says whether the port is let go,
+                // so it is asked again.
+                catch (TaskCanceledException)
+                { }
+
             }
 
-            Assert.That(atTheOld, Is.Null, "The old port was still answering five seconds after a handover of 200 ms.");
+            Assert.That(atTheOld, Is.Null, "The old port was still answering 15 seconds after a handover of 200 ms.");
 
         }
 

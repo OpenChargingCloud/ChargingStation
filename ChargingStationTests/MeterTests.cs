@@ -367,7 +367,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         private JObject? EntryInTheFile(Byte EVSE)
 
-            => (JObject.Parse(File.ReadAllText(Path.Combine(Directory, "configuration.json")))["meters"] as JArray)?.
+            => (TheConfigurationFile.In(Directory)["meters"] as JArray)?.
                    OfType<JObject>().
                    FirstOrDefault(entry => entry.Value<Byte>("evse") == EVSE);
 

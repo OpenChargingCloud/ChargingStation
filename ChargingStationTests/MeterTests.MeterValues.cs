@@ -177,7 +177,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                    : [.. CSMS.Requests("MeterValues").     Select(request => (JObject) request[3])];
 
         private JObject? MeterValuesInTheFile()
-            => JObject.Parse(File.ReadAllText(Path.Combine(Directory, "configuration.json")))["meterValues"] as JObject;
+            => TheConfigurationFile.In(Directory)["meterValues"] as JObject;
 
         #endregion
 

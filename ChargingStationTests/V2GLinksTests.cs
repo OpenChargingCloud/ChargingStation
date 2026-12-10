@@ -122,7 +122,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         private JObject FileSection()
 
-            => (JObject.Parse(File.ReadAllText(Path.Combine(Directory, "configuration.json")))["v2g"] as JObject)!;
+            => (TheConfigurationFile.In(Directory)["v2g"] as JObject)!;
 
         private static async Task Until(Func<Boolean> What, String Failure)
         {
