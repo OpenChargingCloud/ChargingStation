@@ -228,6 +228,7 @@ is handed something else.
 | `ChargingStation.LocalApp.cs` | what those do: a card's UID held up by an app, and the handle it is given to stop what it started |
 | `ChargingStation.Display.cs` | the display's own server: built, and moved to another port while the station runs, the old port saying where it went for a while |
 | `ChargingStation.Logos.cs`, `Kiosk/Logos.cs` | the logos the display shows as files put up over SFTP: the two areas in `logos/`, what a logo file may be, and the URL the display fetches it by |
+| `ChargingStation.Tariffs.cs` | the default tariff a CSMS of OCPP 2.1 gives each EVSE with `SetDefaultTariff`, kept while the station runs, and its price on the display: gross, per kWh first, the first price whose conditions hold now, and whether another may come to apply during the charge |
 | `Web/StationAccess.cs`    | the resources a station adds to the node's, and its three roles as data - `cpo`, `installer` and its own `support`, beside the node's `viewer` and `systemadmin` |
 | `ChargingStation.SignerRoles.cs` | what the signer of a request a CSMS sends may have done: the role of its key, held to this station's roles, and whether the station is metrologically relevant |
 | `ChargingStation.Signatures.cs` | which keys sign as which role and how signed messages are held to the policy: the station's table of signer roles, the policy table it was given and the settings of the policy, kept in `signatures/signer-roles.json` and given to both OCPP nodes; `MessageSignatureController`, `SignerRoleController` and the keys `signatures.*` of OCPP 1.6 |
@@ -886,6 +887,13 @@ and stopped as an AdHoc session of this station (`RequestStartTransaction`,
 DataTransfers of the vendor `cloud.charging.open`, the connector is the EVSE,
 and the charge is started and stopped with `RemoteStartTransaction` and
 `RemoteStopTransaction`.
+
+The price the payment page sells at is on the display too: over OCPP 2.1 the
+CSMS gives each EVSE its ad hoc tariff with `SetDefaultTariff`, and the display
+shows it gross - per kWh first, then per minute of charging, per minute
+standing after it and once a charge, with the VAT in it (see
+`ChargingStation.Tariffs.cs`). The station keeps the tariffs while it runs - a
+CSMS gives them again once the station registered - and counts no costs.
 
 **This is the one section with no page and no HTTP route.** The shared secret is
 the one piece of configuration in this station worth stealing, and the display

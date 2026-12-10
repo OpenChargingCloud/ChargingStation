@@ -25,8 +25,12 @@ import { atMostMessages,
          hasMoreToSay,
          howTightlyToListCables,
          messagesToShow,
+         money,
          nameOfCable,
+         pricesToShow,
          qrCodeIsStillGood,
+         rateOf,
+         vatRatesOf,
          whatIsHappening,
          type DisplayMessage } from './kiosk-rules.ts';
 
@@ -479,3 +483,43 @@ describe('how much room the cables may take', () => {
     });
 
 });
+
+
+describe('what charging costs', () => {
+
+    const price = (gross: number, conditional = false, vat = [ 19 ]) => ({ gross, vat, conditional });
+
+    const tariff = { id: 'T', currency: 'EUR', description: null,
+                     energy: null, chargingTime: null, idleTime: null, fixedFee: null };
+
+    it('reads per kWh first, then time, standing time and a fee once', () => {
+        const shown = pricesToShow({ ...tariff, fixedFee: price(1), idleTime: price(0.1), chargingTime: price(0.05), energy: price(0.49) });
+        assert.deepEqual(shown.map(line => line.kind), [ 'energy', 'chargingTime', 'idleTime', 'fixedFee' ]);
+    });
+
+    it('leaves out a time that costs nothing, but not one that costs nothing only for a while', () => {
+        assert.deepEqual(pricesToShow({ ...tariff, energy: price(0.49), chargingTime: price(0) }).map(line => line.kind), [ 'energy' ]);
+        assert.deepEqual(pricesToShow({ ...tariff, energy: price(0.49), idleTime: price(0, true) }).map(line => line.kind), [ 'energy', 'idleTime' ]);
+    });
+
+    it('keeps a price per kWh of nothing: it is the price', () => {
+        assert.deepEqual(pricesToShow({ ...tariff, energy: price(0) }).map(line => line.kind), [ 'energy' ]);
+    });
+
+    it('says each VAT rate once', () => {
+        assert.deepEqual(vatRatesOf([ { price: price(1, false, [ 19 ]) }, { price: price(1, false, [ 7, 19 ]) }, { price: price(1, false, []) } ]), [ 7, 19 ]);
+    });
+
+    it("writes an amount as the display's language does, to four places at most", () => {
+        assert.equal(money(0.49,   'EUR', 'en'),    '€0.49');
+        assert.equal(money(0.4899, 'EUR', 'en'),    '€0.4899');
+        assert.equal(money(0.49,   'EUR', 'de-AT'), '0,49\u00a0€');
+        assert.equal(rateOf(5.5, 'de'),             '5,5');
+    });
+
+    it('writes an amount it cannot format as the number and the code', () => {
+        assert.equal(money(0.49, 'NOT-A-CURRENCY', 'en'), '0.49 NOT-A-CURRENCY');
+    });
+
+});
+

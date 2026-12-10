@@ -10,10 +10,16 @@ import { bundleIn,
          hasMoreToSay,
          howTightlyToListCables,
          messagesToShow    as whichMessagesToShow,
+         money,
          nameOfCable,
+         pricesToShow,
          qrCodeIsStillGood,
+         rateOf,
+         vatRatesOf,
          whatIsHappening,
-         type DisplayMessage } from './kiosk-rules';
+         type DisplayMessage,
+         type KioskTariff,
+         type PriceKind } from './kiosk-rules';
 
 import type { LocalTime } from '@node/api/client';
 import { config } from '@node/config';
@@ -86,6 +92,11 @@ interface KioskEVSE {
     /** Always true while something is charging: this station has no meter. */
     powerIsSimulated:  boolean;
     connectors:        Connector[];
+    /**
+     * What charging here costs, with its taxes: the default tariff a CSMS
+     * gave this outlet. Null where it gave none.
+     */
+    tariff?:           KioskTariff | null;
     session:           { method: string; startedAt: string; provider: Provider | null } | null;
     /** Set while an OCPP ReserveNow is holding this outlet. */
     reservation:       { until: string; minutesLeft: number } | null;
@@ -153,6 +164,10 @@ interface Vocabulary {
     minutesAgo:         (minutes: number) => string;
     noAnswer:           string;
     sending:            string;
+    /** What a price is for, after its amount: "/kWh", "/min charging". */
+    pricePer:           Record<PriceKind, string>;
+    vatIncluded:        (rates: string) => string;
+    mayChange:          string;
 }
 
 const english: Vocabulary = {
@@ -198,7 +213,10 @@ const english: Vocabulary = {
     secondsAgo:         seconds => `${seconds} s ago`,
     minutesAgo:         minutes => `${minutes} min ago`,
     noAnswer:           'The station did not answer.',
-    sending:            'One moment...'
+    sending:            'One moment...',
+    pricePer:           { energy: '/kWh', chargingTime: '/min charging', idleTime: '/min parked after charging', fixedFee: 'per charge' },
+    vatIncluded:        rates => `incl. ${rates} VAT`,
+    mayChange:          '* may change during the charge'
 };
 
 const german: Vocabulary = {
@@ -244,7 +262,10 @@ const german: Vocabulary = {
     secondsAgo:         seconds => `vor ${seconds} s`,
     minutesAgo:         minutes => `vor ${minutes} min`,
     noAnswer:           'Die Station hat nicht geantwortet.',
-    sending:            'Einen Moment...'
+    sending:            'Einen Moment...',
+    pricePer:           { energy: '/kWh', chargingTime: '/min Ladezeit', idleTime: '/min Standzeit nach dem Laden', fixedFee: 'je Ladevorgang' },
+    vatIncluded:        rates => `inkl. ${rates} MwSt.`,
+    mayChange:          '* kann sich während des Ladens ändern'
 };
 
 const vocabularies: Record<string, Vocabulary> = {
@@ -927,6 +948,10 @@ function evseCard(EVSE: KioskEVSE) {
 
             ${power}
 
+            ${EVSE.tariff && !offline
+                  ? priceBand(EVSE.tariff)
+                  : nothing}
+
             <div class="kiosk-connectors ${howTightlyToListCables(EVSE.connectors.length)}">
                 ${EVSE.connectors.map(connector => html`
                     <span class="kiosk-connector">${nameOfCable(connector.type)}${
@@ -1001,6 +1026,43 @@ function evseCard(EVSE: KioskEVSE) {
 
 }
 
+
+/**
+ * What charging at an outlet costs, as a sign at a petrol station says it:
+ * the price per kWh large, the others small beneath it, and the VAT in them.
+ * Where a price may change during the charge, it is marked and said why.
+ */
+function priceBand(Tariff: KioskTariff) {
+
+    const shown     = pricesToShow(Tariff);
+
+    if (shown.length === 0)
+        return nothing;
+
+    const language  = state?.station.language;
+    const [ main, ...others ] = shown;
+    const rates     = vatRatesOf(shown);
+    const marked    = shown.some(line => line.price.conditional);
+
+    const line = (Line: typeof main) => html`
+        <span class="amount">${money(Line.price.gross, Tariff.currency, language)}${Line.price.conditional ? '*' : ''}</span>
+        <span class="per">${words.pricePer[Line.kind]}</span>
+    `;
+
+    return html`
+        <div class="kiosk-price" data-tariff="${Tariff.id}">
+            <div class="kiosk-price-main">${line(main)}</div>
+            ${others.map(other => html`<div class="kiosk-price-other">+ ${line(other)}</div>`)}
+            ${rates.length > 0 || marked
+                  ? html`<div class="kiosk-price-note">${[
+                        rates.length > 0 ? words.vatIncluded(rates.map(rate => `${rateOf(rate, language)} %`).join(', ')) : null,
+                        marked           ? words.mayChange                                                                 : null
+                    ].filter(note => note !== null).join(' · ')}</div>`
+                  : nothing}
+        </div>
+    `;
+
+}
 
 function cardDialog(Current: KioskState) {
 

@@ -221,6 +221,10 @@ namespace cloud.charging.open.ChargingStation
                        // somebody would assume there is one.
                        new JProperty("powerIsSimulated",   power.Simulated),
 
+                       // What charging here costs, with its taxes: the default
+                       // tariff a CSMS gave it - see ChargingStation.Tariffs.cs.
+                       new JProperty("tariff",             TariffJSON(EVSE.Id, Now)),
+
                        new JProperty("connectors",         new JArray(EVSE.Connectors.Select(connector => new JObject(
                                                                new JProperty("id",           connector.Id),
                                                                new JProperty("type",         connector.Type),

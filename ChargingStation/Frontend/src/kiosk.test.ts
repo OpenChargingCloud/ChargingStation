@@ -49,6 +49,9 @@ let refusal: string | null = null;
 /** Whether the station says the picture should walk against burn-in. */
 let walking = false;
 
+/** The price the station says the first outlet has; null for none. */
+let tariffOfFirst: unknown = null;
+
 /** The local time the station says to show its clock in; null for the screen's own. */
 let localTime: { timeZone?: string; offset?: string } | null = null;
 
@@ -65,6 +68,7 @@ function aStation() {
                             id, label: `EVSE ${id}`, status: id === 2 ? secondIs : 'available', closing: false, maxPower_kW: 22,
                             currentPower_kW: null, powerIsSimulated: true,
                             connectors: [ { id: 1, type: 'sType2', maxPower_kW: 22 } ],
+                            tariff: id === 1 ? tariffOfFirst : null,
                             session: null, reservation: null, messages: [], qrCode: null, rfid: null })),
         holds:        null,
         messages:     [],
@@ -248,6 +252,37 @@ describe('the display', () => {
 
         assert.deepEqual([ root.style.getPropertyValue('--drift-x'), root.style.getPropertyValue('--drift-y') ], [ '0', '0' ],
                          'the picture stayed where it had walked to');
+
+    });
+
+    it('shows the price of an outlet with its VAT, and where it may change', async () => {
+
+        const price = () => cardOf(1)?.querySelector('.kiosk-price')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+        tariffOfFirst = { id: 'ADHOC@1765000000', currency: 'EUR', description: 'Ad hoc',
+                          energy:        { gross: 0.49, vat: [ 19 ], conditional: false },
+                          chargingTime:  { gross: 0.05, vat: [ 19 ], conditional: false },
+                          idleTime:      { gross: 0,    vat: [ 19 ], conditional: true  },
+                          fixedFee:      null };
+
+        try
+        {
+            await passes(2000);
+            await until(() => price() !== '', 'the price was not drawn');
+
+            assert.match(price(), /^€0\.49 \/kWh/,                     `the price per kWh does not come first: ${price()}`);
+            assert.match(price(), /\+ €0\.05 \/min charging/,          `the price of time is not said: ${price()}`);
+            assert.match(price(), /\+ €0\.00\* \/min parked/,          `a standing time that is free only for a while is not marked: ${price()}`);
+            assert.match(price(), /incl\. 19 % VAT · \* may change during the charge$/, `the note is wrong: ${price()}`);
+            assert.equal(cardOf(2)?.querySelector('.kiosk-price'), null, 'a price on an outlet that has none');
+        }
+        finally
+        {
+            tariffOfFirst = null;
+            await passes(2000);
+        }
+
+        await until(() => price() === '', 'the price stayed after the station took it away');
 
     });
 

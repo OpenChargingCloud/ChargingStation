@@ -140,6 +140,13 @@ namespace cloud.charging.open.ChargingStation
 
             };
 
+            // The ad hoc tariff of the payment page, for the display.
+            ChargingStation.OnSetDefaultTariffByOwner = (request, cancellationToken) =>
+
+                Task.FromResult<OCPPv2_1.CS.SetDefaultTariffResponse?>(
+                    SetDefaultTariff(request)
+                );
+
             ChargingStation.OnRequestStopTransactionByOwner = (request, cancellationToken) => {
 
                 var stopped = RemoteStop(request.TransactionId.ToString(), out var why);

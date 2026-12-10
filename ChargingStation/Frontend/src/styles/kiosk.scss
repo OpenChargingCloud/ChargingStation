@@ -549,6 +549,42 @@ html, body.kiosk-body {
 
 }
 
+// What charging here costs, as a sign at a petrol station says it: the price
+// per kWh large enough to read from the car, the others beneath it, and the
+// VAT in them in small print. Smaller than the power: it is read once, before
+// the cable goes in.
+.kiosk-price {
+
+    display:         flex;
+    flex-direction:  column;
+    gap:             max(#{card(0.8)}, 2px);
+
+    .amount {
+        font-weight:           700;
+        font-variant-numeric:  tabular-nums;
+    }
+
+    .per {
+        color:        $kiosk-muted;
+        margin-left:  0.3em;
+    }
+
+}
+
+.kiosk-price-main {
+    .amount  { font-size: max(16px, #{card(9)}); }
+    .per     { font-size: max(11px, #{card(4.6)}); }
+}
+
+.kiosk-price-other {
+    font-size:  max(10px, #{card(4.2)});
+}
+
+.kiosk-price-note {
+    font-size:  max(9px, #{card(3.5)});
+    color:      $kiosk-muted;
+}
+
 // Said on the screen and not only in the documentation: there is no meter
 // behind that number, and a display is exactly where somebody would assume
 // there is one.
@@ -772,6 +808,7 @@ html, body.kiosk-body {
     // short card gives way so that what somebody has to touch does not.
     .kiosk-power .now  { font-size: max(22px, #{card(12.7)}); }
     .kiosk-power .of   { font-size: max(11px, #{card(5.1)}); }
+    .kiosk-price-main .amount { font-size: max(14px, #{card(7.6)}); }
     .kiosk-sim         { font-size: max(9px, #{card(3.8)}); }
     .kiosk-connector   { font-size: max(9px, #{card(4.3)}); padding: 0.3vmin 0.8vmin; }
     .kiosk-session     { font-size: max(10px, #{card(4.6)}); gap: max(#{card(2)}, 3px); }

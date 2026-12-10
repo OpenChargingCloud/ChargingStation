@@ -406,3 +406,97 @@ export function howTightlyToListCables(Count: number): 'roomy' | 'tight' | 'tigh
     return 'tightest';
 
 }
+
+
+/**
+ * A price of the default tariff a CSMS gave an outlet (SetDefaultTariff of
+ * OCPP 2.1), as the station shows it: with its taxes - the station added
+ * them -, the VAT rates in it, and whether another may come to apply during
+ * the charge, or this one hangs on what the charge is.
+ */
+export interface KioskPrice {
+    gross:        number;
+    vat:          number[];
+    conditional:  boolean;
+}
+
+/**
+ * The price of charging at an outlet: per kWh, per minute of charging, per
+ * minute standing there after it, and once a charge.
+ */
+export interface KioskTariff {
+    id:            string;
+    currency:      string;
+    description:   string | null;
+    energy:        KioskPrice | null;
+    chargingTime:  KioskPrice | null;
+    idleTime:      KioskPrice | null;
+    fixedFee:      KioskPrice | null;
+}
+
+export type PriceKind = 'energy' | 'chargingTime' | 'idleTime' | 'fixedFee';
+
+/**
+ * The prices worth a line, in the order they are read: per kWh first, which
+ * is the price (PAngV section 14) - then time, standing time and a fee once.
+ * A time that costs nothing is not worth a line; one that costs nothing only
+ * for a while is, with its mark.
+ */
+export function pricesToShow(Tariff: KioskTariff): { kind: PriceKind; price: KioskPrice }[] {
+
+    const kinds: PriceKind[] = [ 'energy', 'chargingTime', 'idleTime', 'fixedFee' ];
+
+    return kinds.flatMap(kind => {
+
+        const price = Tariff[kind];
+
+        if (!price)
+            return [];
+
+        if (kind !== 'energy' && price.gross === 0 && !price.conditional)
+            return [];
+
+        return [ { kind, price } ];
+
+    });
+
+}
+
+/** The VAT rates in the prices shown, each once, lowest first. */
+export function vatRatesOf(Prices: { price: KioskPrice }[]): number[] {
+    return [ ...new Set(Prices.flatMap(shown => shown.price.vat)) ].sort((a, b) => a - b);
+}
+
+/**
+ * An amount in a currency, as the display's language writes it: at least the
+ * currency's two places and up to four - a price of 0.4899 per kWh is not
+ * 0.49, as the payment page writes it.
+ */
+export function money(Amount: number, Currency: string, Language: string | null | undefined): string {
+
+    const locale = (Language ?? 'en').split('-')[0].toLowerCase() || 'en';
+
+    try {
+        return new Intl.NumberFormat(locale, {
+                   style:                  'currency',
+                   currency:               Currency,
+                   minimumFractionDigits:  2,
+                   maximumFractionDigits:  4
+               }).format(Amount);
+    }
+    catch {
+        // A language or a currency Intl does not know: the number and the code.
+        return `${Amount.toFixed(2)} ${Currency}`;
+    }
+
+}
+
+/** A VAT rate as a sign writes it: 19, 7, 5.5. */
+export function rateOf(Rate: number, Language: string | null | undefined): string {
+    try {
+        return Rate.toLocaleString((Language ?? 'en').split('-')[0].toLowerCase() || 'en', { maximumFractionDigits: 2 });
+    }
+    catch {
+        return String(Rate);
+    }
+}

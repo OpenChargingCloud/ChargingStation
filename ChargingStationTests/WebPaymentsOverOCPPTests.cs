@@ -27,6 +27,7 @@ using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
 
+using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 using CSMS = cloud.charging.open.ChargingStation.Tests.TalkingToTheCSMSTests.CSMS;
 
 #endregion
@@ -469,6 +470,166 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(stop.Value<Int32>("transactionId"),  Is.EqualTo(4711));
                 Assert.That(stop.Value<String>("reason"),        Is.EqualTo("Remote"));
             });
+
+        }
+
+        #endregion
+
+        #region (private) DefaultTariff(Id, Energy, ...) / SetDefaultTariff(EVSEId, Tariff)
+
+        /// <summary>
+        /// An ad hoc tariff as the CSMS gives it: net, with its VAT beside it.
+        /// </summary>
+        private static OCPPv2_1.Tariff DefaultTariff(String                      Id,
+                                                     OCPPv2_1.TariffEnergy?      Energy        = null,
+                                                     OCPPv2_1.TariffTime?        ChargingTime  = null,
+                                                     OCPPv2_1.TariffTime?        IdleTime      = null,
+                                                     OCPPv2_1.TariffFixed?       FixedFee      = null,
+                                                     DateTimeOffset?             ValidTo       = null)
+
+            => new (
+                   Id:            OCPPv2_1.Tariff_Id.Parse(Id),
+                   Currency:      Currency.EUR,
+                   Description:   new OCPPv2_1.MessageContents([
+                                      new OCPPv2_1.MessageContent("Ad hoc",  OCPPv2_1.Language_Id.Parse("en")),
+                                      new OCPPv2_1.MessageContent("Ad hoc",  OCPPv2_1.Language_Id.Parse("de"))
+                                  ]),
+                   ValidTo:       ValidTo,
+                   FixedFee:      FixedFee,
+                   Energy:        Energy,
+                   ChargingTime:  ChargingTime,
+                   IdleTime:      IdleTime
+               );
+
+        private async Task<String?> SetDefaultTariff(Int32 EVSEId, OCPPv2_1.Tariff Tariff)
+
+            => (await Ask("SetDefaultTariff", new JObject(
+                              new JProperty("evseId",  EVSEId),
+                              new JProperty("tariff",  Tariff.ToJSON())
+                          ))).Value<String>("status");
+
+        #endregion
+
+        #region ADefaultTariff_IsShownOnTheDisplay_WithItsTaxes()
+
+        /// <summary>
+        /// The tariff a CSMS gives an EVSE with SetDefaultTariff is on the
+        /// display at that EVSE: the prices with their VAT, time per minute,
+        /// and whether another may come to apply during the charge.
+        /// </summary>
+        [Test]
+        public async Task ADefaultTariff_IsShownOnTheDisplay_WithItsTaxes()
+        {
+
+            await Registered();
+
+            Assert.That(EVSE["tariff"]?.Type, Is.Not.EqualTo(JTokenType.Object), "a price before any was given");
+
+            var vat    = new[] { OCPPv2_1.TaxRate.VAT(19) };
+
+            var status = await SetDefaultTariff(1, DefaultTariff(
+                                                       "ADHOC@1765000000",
+                                                       Energy:        new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(0.411765M) ], vat),
+                                                       ChargingTime:  new OCPPv2_1.TariffTime  ([ new OCPPv2_1.TariffTimePrice  (0.042017M) ], vat),
+                                                       // Free for an hour after the charge, then a fee.
+                                                       IdleTime:      new OCPPv2_1.TariffTime  ([ new OCPPv2_1.TariffTimePrice  (0M,    Conditions: new OCPPv2_1.TariffConditions(MaxIdleTime: TimeSpan.FromHours(1))),
+                                                                                                  new OCPPv2_1.TariffTimePrice  (0.1M,  Conditions: new OCPPv2_1.TariffConditions(MinIdleTime: TimeSpan.FromHours(1))) ], vat)
+                                                   ));
+
+            Assert.That(status, Is.EqualTo("Accepted"));
+
+            var tariff = EVSE["tariff"] as JObject;
+
+            Assert.That(tariff, Is.Not.Null, EVSE.ToString(Formatting.None));
+
+            Assert.Multiple(() => {
+                Assert.That(tariff!.Value<String>("id"),                       Is.EqualTo("ADHOC@1765000000"));
+                Assert.That(tariff.Value<String>("currency"),                  Is.EqualTo("EUR"));
+                Assert.That(tariff.Value<String>("description"),               Is.EqualTo("Ad hoc"));
+                Assert.That(tariff["energy"]!.Value<Decimal>("gross"),         Is.EqualTo(0.49m));
+                Assert.That(tariff["energy"]!["vat"]!.Values<Decimal>(),       Is.EqualTo(new[] { 19m }));
+                Assert.That(tariff["energy"]!.Value<Boolean>("conditional"),   Is.False);
+                Assert.That(tariff["chargingTime"]!.Value<Decimal>("gross"),   Is.EqualTo(0.05m));
+                Assert.That(tariff["idleTime"]!.Value<Decimal>("gross"),       Is.EqualTo(0m));
+                Assert.That(tariff["idleTime"]!.Value<Boolean>("conditional"), Is.True, "the fee after an hour is not said");
+                Assert.That(tariff["fixedFee"]?.Type,                          Is.Not.EqualTo(JTokenType.Object));
+            });
+
+        }
+
+        #endregion
+
+        #region WhatTheStationDoesNotHave_OrAnotherUnderTheSameId_IsRefused()
+
+        /// <summary>
+        /// A tariff for an EVSE the station does not have is refused, and so
+        /// is another tariff under an id it keeps; the same one again is taken.
+        /// The tariff of EVSE 0 is that of every EVSE, and takes the place of
+        /// those given to single ones.
+        /// </summary>
+        [Test]
+        public async Task WhatTheStationDoesNotHave_OrAnotherUnderTheSameId_IsRefused()
+        {
+
+            await Registered();
+
+            OCPPv2_1.Tariff ofEnergy(String Id, Decimal Price)
+                => DefaultTariff(Id, Energy: new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(Price) ]));
+
+            var unknown  = await SetDefaultTariff(7, ofEnergy("A@1", 0.40m));
+            var given    = await SetDefaultTariff(1, ofEnergy("A@1", 0.40m));
+            var again    = await SetDefaultTariff(1, ofEnergy("A@1", 0.40m));
+            var other    = await SetDefaultTariff(1, ofEnergy("A@1", 0.45m));
+
+            Assert.Multiple(() => {
+                Assert.That(unknown,  Is.EqualTo("Rejected"));
+                Assert.That(given,    Is.EqualTo("Accepted"));
+                Assert.That(again,    Is.EqualTo("Accepted"));
+                Assert.That(other,    Is.EqualTo("DuplicateTariffId"));
+            });
+
+            Assert.That(EVSE["tariff"]!["energy"]!.Value<Decimal>("gross"), Is.EqualTo(0.40m));
+
+            Assert.That(await SetDefaultTariff(0, ofEnergy("B@2", 0.39m)), Is.EqualTo("Accepted"));
+
+            Assert.Multiple(() => {
+                Assert.That(EVSE["tariff"]!.Value<String>("id"),                 Is.EqualTo("B@2"));
+                Assert.That(EVSE["tariff"]!["energy"]!.Value<Decimal>("gross"),  Is.EqualTo(0.39m));
+                Assert.That(EVSE["tariff"]!["energy"]!["vat"]!.Values<Decimal>(), Is.Empty, "a VAT where the CSMS gave none");
+            });
+
+        }
+
+        #endregion
+
+        #region APriceOfAnotherDay_AndATariffThatEnded_AreNotShown()
+
+        /// <summary>
+        /// Of the prices of a dimension, the first whose conditions hold now;
+        /// a tariff that ended shows no price at all.
+        /// </summary>
+        [Test]
+        public async Task APriceOfAnotherDay_AndATariffThatEnded_AreNotShown()
+        {
+
+            await Registered();
+
+            var later = new OCPPv2_1.TariffConditions(ValidFrom: new DateOnly(2099, 1, 1));
+
+            Assert.That(await SetDefaultTariff(1, DefaultTariff("C@3", Energy: new OCPPv2_1.TariffEnergy([
+                                                                                   new OCPPv2_1.TariffEnergyPrice(0.50m, Conditions: later),
+                                                                                   new OCPPv2_1.TariffEnergyPrice(0.30m)
+                                                                               ]))),
+                        Is.EqualTo("Accepted"));
+
+            Assert.That(EVSE["tariff"]!["energy"]!.Value<Decimal>("gross"), Is.EqualTo(0.30m));
+
+            Assert.That(await SetDefaultTariff(1, DefaultTariff("D@4",
+                                                                Energy:   new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(0.30m) ]),
+                                                                ValidTo:  DateTimeOffset.UtcNow.AddDays(-1))),
+                        Is.EqualTo("Accepted"));
+
+            Assert.That(EVSE["tariff"]?.Type, Is.Not.EqualTo(JTokenType.Object), "the price of a tariff that ended");
 
         }
 
