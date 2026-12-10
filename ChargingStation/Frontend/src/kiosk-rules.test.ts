@@ -18,6 +18,7 @@ import { atMostMessages,
          bundleIn,
          cableLimitWorthSaying,
          columnsFor,
+         costLimitsOf,
          darkestDim,
          dimTo,
          driftAt,
@@ -515,6 +516,13 @@ describe('what charging costs', () => {
         assert.equal(money(0.4899, 'EUR', 'en'),    '€0.4899');
         assert.equal(money(0.49,   'EUR', 'de-AT'), '0,49\u00a0€');
         assert.equal(rateOf(5.5, 'de'),             '5,5');
+    });
+
+    it('says the least and the most a charge costs, where there is one', () => {
+        assert.deepEqual(costLimitsOf({ ...tariff, minCost: 2, maxCost: 50 }),  { least: 2,    most: 50 });
+        assert.deepEqual(costLimitsOf({ ...tariff, maxCost: 50 }),              { least: null, most: 50 });
+        assert.equal(costLimitsOf({ ...tariff, minCost: 0, maxCost: null }),    null);
+        assert.equal(costLimitsOf(tariff),                                      null);
     });
 
     it('writes an amount it cannot format as the number and the code', () => {

@@ -5,6 +5,7 @@ import qrcode from 'qrcode-generator';
 import { bundleIn,
          cableLimitWorthSaying,
          columnsFor        as howManyColumns,
+         costLimitsOf,
          dimTo,
          driftAt,
          hasMoreToSay,
@@ -168,6 +169,8 @@ interface Vocabulary {
     pricePer:           Record<PriceKind, string>;
     vatIncluded:        (rates: string) => string;
     mayChange:          string;
+    /** The least and the most a charge costs: "at least €2.00 per charge". */
+    costLimits:         (least: string | null, most: string | null) => string;
 }
 
 const english: Vocabulary = {
@@ -216,7 +219,9 @@ const english: Vocabulary = {
     sending:            'One moment...',
     pricePer:           { energy: '/kWh', chargingTime: '/min charging', idleTime: '/min parked after charging', fixedFee: 'per charge' },
     vatIncluded:        rates => `incl. ${rates} VAT`,
-    mayChange:          '* may change during the charge'
+    mayChange:          '* may change during the charge',
+    costLimits:         (least, most) => [ least !== null ? `at least ${least}` : null,
+                                           most  !== null ? `at most ${most}`   : null ].filter(part => part !== null).join(', ') + ' per charge'
 };
 
 const german: Vocabulary = {
@@ -265,7 +270,9 @@ const german: Vocabulary = {
     sending:            'Einen Moment...',
     pricePer:           { energy: '/kWh', chargingTime: '/min Ladezeit', idleTime: '/min Standzeit nach dem Laden', fixedFee: 'je Ladevorgang' },
     vatIncluded:        rates => `inkl. ${rates} MwSt.`,
-    mayChange:          '* kann sich während des Ladens ändern'
+    mayChange:          '* kann sich während des Ladens ändern',
+    costLimits:         (least, most) => [ least !== null ? `mindestens ${least}` : null,
+                                           most  !== null ? `höchstens ${most}`   : null ].filter(part => part !== null).join(', ') + ' je Ladevorgang'
 };
 
 const vocabularies: Record<string, Vocabulary> = {
@@ -1043,6 +1050,8 @@ function priceBand(Tariff: KioskTariff) {
     const [ main, ...others ] = shown;
     const rates     = vatRatesOf(shown);
     const marked    = shown.some(line => line.price.conditional);
+    const limits    = costLimitsOf(Tariff);
+    const amount    = (Amount: number | null) => Amount !== null ? money(Amount, Tariff.currency, language) : null;
 
     const line = (Line: typeof main) => html`
         <span class="amount">${money(Line.price.gross, Tariff.currency, language)}${Line.price.conditional ? '*' : ''}</span>
@@ -1053,6 +1062,9 @@ function priceBand(Tariff: KioskTariff) {
         <div class="kiosk-price" data-tariff="${Tariff.id}">
             <div class="kiosk-price-main">${line(main)}</div>
             ${others.map(other => html`<div class="kiosk-price-other">+ ${line(other)}</div>`)}
+            ${limits
+                  ? html`<div class="kiosk-price-limits">${words.costLimits(amount(limits.least), amount(limits.most))}</div>`
+                  : nothing}
             ${rates.length > 0 || marked
                   ? html`<div class="kiosk-price-note">${[
                         rates.length > 0 ? words.vatIncluded(rates.map(rate => `${rateOf(rate, language)} %`).join(', ')) : null,

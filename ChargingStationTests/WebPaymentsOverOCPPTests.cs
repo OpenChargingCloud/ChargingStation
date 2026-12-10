@@ -485,7 +485,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                      OCPPv2_1.TariffTime?        ChargingTime  = null,
                                                      OCPPv2_1.TariffTime?        IdleTime      = null,
                                                      OCPPv2_1.TariffFixed?       FixedFee      = null,
-                                                     DateTimeOffset?             ValidTo       = null)
+                                                     DateTimeOffset?             ValidTo       = null,
+                                                     OCPPv2_1.Price?             MinCost       = null,
+                                                     OCPPv2_1.Price?             MaxCost       = null)
 
             => new (
                    Id:            OCPPv2_1.Tariff_Id.Parse(Id),
@@ -495,6 +497,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                                       new OCPPv2_1.MessageContent("Ad hoc",  OCPPv2_1.Language_Id.Parse("de"))
                                   ]),
                    ValidTo:       ValidTo,
+                   MinCost:       MinCost,
+                   MaxCost:       MaxCost,
                    FixedFee:      FixedFee,
                    Energy:        Energy,
                    ChargingTime:  ChargingTime,
@@ -507,6 +511,41 @@ namespace cloud.charging.open.ChargingStation.Tests
                               new JProperty("evseId",  EVSEId),
                               new JProperty("tariff",  Tariff.ToJSON())
                           ))).Value<String>("status");
+
+        /// <summary>
+        /// ClearTariffs, as the CSMS sends it: what it answered of each tariff.
+        /// </summary>
+        private async Task<(String? Tariff, String? Status)[]> ClearTariffs(Int32? EVSEId, params String[] TariffIds)
+        {
+
+            var payload = new JObject();
+
+            if (TariffIds.Length > 0)
+                payload["tariffIds"] = new JArray(TariffIds);
+
+            if (EVSEId is Int32 evse)
+                payload["evseId"] = evse;
+
+            return (await Ask("ClearTariffs", payload))["clearTariffsResult"]!.
+                       Select(result => (result.Value<String>("tariffId"), result.Value<String>("status"))).
+                       ToArray();
+
+        }
+
+        /// <summary>
+        /// GetTariffs, as the CSMS sends it, in a line: its status, and each
+        /// tariff kept with the EVSEs it is in force at - "Accepted: A [1], B []".
+        /// </summary>
+        private async Task<String> GetTariffs(Int32 EVSEId)
+        {
+
+            var answer = await Ask("GetTariffs", new JObject(new JProperty("evseId", EVSEId)));
+
+            return $"{answer.Value<String>("status")}: " +
+                   String.Join(", ", (answer["tariffAssignments"] as JArray ?? []).
+                                         Select(assignment => $"{assignment.Value<String>("tariffId")} [{String.Join(", ", (assignment["evseIds"] as JArray ?? []).Values<Int32>())}]"));
+
+        }
 
         #endregion
 
@@ -630,6 +669,115 @@ namespace cloud.charging.open.ChargingStation.Tests
                         Is.EqualTo("Accepted"));
 
             Assert.That(EVSE["tariff"]?.Type, Is.Not.EqualTo(JTokenType.Object), "the price of a tariff that ended");
+
+        }
+
+        #endregion
+
+        #region ATariffTakenAway_IsNoLongerShown_AndTheStationSaysWhatItKeeps()
+
+        /// <summary>
+        /// GetTariffs says which tariffs the station keeps, and where each is
+        /// in force; ClearTariffs takes those of one EVSE, those it names or
+        /// all away, and the display then shows the price still in force -
+        /// or none.
+        /// </summary>
+        [Test]
+        public async Task ATariffTakenAway_IsNoLongerShown_AndTheStationSaysWhatItKeeps()
+        {
+
+            await Registered();
+
+            OCPPv2_1.Tariff ofEnergy(String Id, Decimal Price)
+                => DefaultTariff(Id, Energy: new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(Price) ]));
+
+            Assert.That(await GetTariffs(0), Is.EqualTo("NoTariff: "));
+
+            // Of every EVSE, and one of EVSE 1 in its place there.
+            Assert.That(await SetDefaultTariff(0, ofEnergy("ALL@1", 0.39m)), Is.EqualTo("Accepted"));
+            Assert.That(await SetDefaultTariff(1, ofEnergy("ONE@1", 0.45m)), Is.EqualTo("Accepted"));
+
+            var all     = await GetTariffs(0);
+            var ofOne   = await GetTariffs(1);
+            var unknown = await Ask("GetTariffs", new JObject(new JProperty("evseId", 7)));
+
+            Assert.Multiple(() => {
+                Assert.That(all,   Is.EqualTo("Accepted: ALL@1 [], ONE@1 [1]"));
+                Assert.That(ofOne, Is.EqualTo("Accepted: ONE@1 [1]"));
+                Assert.That(unknown.Value<String>("status"), Is.EqualTo("Rejected"), "the tariffs of an EVSE the station does not have");
+            });
+
+            // Those of EVSE 1: the tariff of every EVSE is shown again.
+            var ofEVSE1   = await ClearTariffs(1);
+            var ofEVSE7   = await ClearTariffs(7);
+
+            Assert.Multiple(() => {
+                Assert.That(ofEVSE1,                             Is.EqualTo(new (String?, String?)[] { ("ONE@1", "Accepted") }));
+                Assert.That(ofEVSE7.Select(result => result.Status), Is.EqualTo(new[] { "Rejected" }), "the tariffs of an EVSE the station does not have");
+                Assert.That(EVSE["tariff"]!.Value<String>("id"), Is.EqualTo("ALL@1"));
+            });
+
+            // By name: one kept, one not.
+            var named = await ClearTariffs(null, "ALL@1", "NONE@0");
+
+            Assert.Multiple(() => {
+                Assert.That(named,                 Is.EqualTo(new (String?, String?)[] { ("ALL@1", "Accepted"), ("NONE@0", "NoTariff") }));
+                Assert.That(EVSE["tariff"]?.Type,  Is.Not.EqualTo(JTokenType.Object), "the price of a tariff taken away");
+            });
+
+            // All of them, and then none are left.
+            Assert.That(await SetDefaultTariff(1, ofEnergy("ONE@2", 0.45m)), Is.EqualTo("Accepted"));
+
+            var everything = await ClearTariffs(null);
+            var nothing    = await ClearTariffs(null);
+
+            Assert.Multiple(() => {
+                Assert.That(everything,            Is.EqualTo(new (String?, String?)[] { ("ONE@2", "Accepted") }));
+                Assert.That(nothing,               Is.EqualTo(new (String?, String?)[] { (null, "NoTariff") }));
+                Assert.That(EVSE["tariff"]?.Type,  Is.Not.EqualTo(JTokenType.Object));
+            });
+
+            // An id taken away is free again for another tariff.
+            Assert.That(await SetDefaultTariff(1, ofEnergy("ONE@1", 0.50m)), Is.EqualTo("Accepted"));
+            Assert.That(EVSE["tariff"]!["energy"]!.Value<Decimal>("gross"), Is.EqualTo(0.50m));
+
+        }
+
+        #endregion
+
+        #region TheLeastAndTheMostACharge_Costs_AreShownGross()
+
+        /// <summary>
+        /// MinCost and MaxCost of a tariff are on the display, gross: as the
+        /// CSMS gave them with their taxes, or else without them, with them.
+        /// </summary>
+        [Test]
+        public async Task TheLeastAndTheMostACharge_Costs_AreShownGross()
+        {
+
+            await Registered();
+
+            Assert.That(await SetDefaultTariff(1, DefaultTariff("E@5",
+                                                                Energy:   new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(0.40m) ]),
+                                                                MinCost:  new OCPPv2_1.Price(1.680672m, null, [ OCPPv2_1.TaxRate.VAT(19) ]),
+                                                                MaxCost:  new OCPPv2_1.Price(null, 50m))),
+                        Is.EqualTo("Accepted"));
+
+            var tariff = (JObject) EVSE["tariff"]!;
+
+            Assert.Multiple(() => {
+                Assert.That(tariff.Value<Decimal>("minCost"),  Is.EqualTo(2.00m));
+                Assert.That(tariff.Value<Decimal>("maxCost"),  Is.EqualTo(50m));
+            });
+
+            Assert.That(await SetDefaultTariff(1, DefaultTariff("F@6",
+                                                                Energy:   new OCPPv2_1.TariffEnergy([ new OCPPv2_1.TariffEnergyPrice(0.40m) ])))
+                        , Is.EqualTo("Accepted"));
+
+            Assert.Multiple(() => {
+                Assert.That(EVSE["tariff"]!["minCost"]?.Type,  Is.EqualTo(JTokenType.Null), "a least where the tariff has none");
+                Assert.That(EVSE["tariff"]!["maxCost"]?.Type,  Is.EqualTo(JTokenType.Null), "a most where the tariff has none");
+            });
 
         }
 

@@ -263,7 +263,9 @@ describe('the display', () => {
                           energy:        { gross: 0.49, vat: [ 19 ], conditional: false },
                           chargingTime:  { gross: 0.05, vat: [ 19 ], conditional: false },
                           idleTime:      { gross: 0,    vat: [ 19 ], conditional: true  },
-                          fixedFee:      null };
+                          fixedFee:      null,
+                          minCost:       2,
+                          maxCost:       null };
 
         try
         {
@@ -273,6 +275,8 @@ describe('the display', () => {
             assert.match(price(), /^€0\.49 \/kWh/,                     `the price per kWh does not come first: ${price()}`);
             assert.match(price(), /\+ €0\.05 \/min charging/,          `the price of time is not said: ${price()}`);
             assert.match(price(), /\+ €0\.00\* \/min parked/,          `a standing time that is free only for a while is not marked: ${price()}`);
+            assert.match(price(), /at least €2\.00 per charge/,        `the least a charge costs is not said: ${price()}`);
+            assert.doesNotMatch(price(), /at most/,                    `a most where the tariff has none: ${price()}`);
             assert.match(price(), /incl\. 19 % VAT · \* may change during the charge$/, `the note is wrong: ${price()}`);
             assert.equal(cardOf(2)?.querySelector('.kiosk-price'), null, 'a price on an outlet that has none');
         }

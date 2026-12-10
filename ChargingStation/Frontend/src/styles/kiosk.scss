@@ -580,6 +580,12 @@ html, body.kiosk-body {
     font-size:  max(10px, #{card(4.2)});
 }
 
+// The least and the most a charge costs: no price of its own, so without the
+// "+" of one, and as large as the other prices.
+.kiosk-price-limits {
+    font-size:  max(10px, #{card(4.2)});
+}
+
 .kiosk-price-note {
     font-size:  max(9px, #{card(3.5)});
     color:      $kiosk-muted;

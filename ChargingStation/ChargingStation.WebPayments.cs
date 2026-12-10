@@ -140,11 +140,24 @@ namespace cloud.charging.open.ChargingStation
 
             };
 
-            // The ad hoc tariff of the payment page, for the display.
+            // The ad hoc tariff of the payment page, for the display - and
+            // taken away, and asked for.
             ChargingStation.OnSetDefaultTariffByOwner = (request, cancellationToken) =>
 
                 Task.FromResult<OCPPv2_1.CS.SetDefaultTariffResponse?>(
                     SetDefaultTariff(request)
+                );
+
+            ChargingStation.OnClearTariffsByOwner = (request, cancellationToken) =>
+
+                Task.FromResult<OCPPv2_1.CS.ClearTariffsResponse?>(
+                    ClearTariffs(request)
+                );
+
+            ChargingStation.OnGetTariffsByOwner = (request, cancellationToken) =>
+
+                Task.FromResult<OCPPv2_1.CS.GetTariffsResponse?>(
+                    GetTariffs(request)
                 );
 
             ChargingStation.OnRequestStopTransactionByOwner = (request, cancellationToken) => {

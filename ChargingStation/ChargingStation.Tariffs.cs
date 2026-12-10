@@ -57,6 +57,13 @@ namespace cloud.charging.open.ChargingStation
     /// another may come to apply during the charge - a price of more energy,
     /// of a longer time, of more power - is said beside it: "conditional".
     /// </para>
+    /// <para>
+    /// <b>Taken away.</b> A ClearTariffs of the CSMS takes the tariffs it
+    /// names away - all of them where it names none, those given to one EVSE
+    /// where it names that EVSE - and the display no longer shows their
+    /// price. A GetTariffs says which tariffs are kept, and at which EVSEs
+    /// each is in force.
+    /// </para>
     /// </remarks>
     public partial class ChargingStation
     {
@@ -166,6 +173,142 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
+        #region ClearTariffs(Request)
+
+        /// <summary>
+        /// A CSMS takes tariffs away: those it names, or all of them - of one
+        /// EVSE, where it names one (EVSE 0: the tariff of every EVSE), or of
+        /// all. A tariff it names that is not kept there is answered with
+        /// NoTariff, and so is a ClearTariffs that finds none at all.
+        /// </summary>
+        /// <param name="Request">The ClearTariffs of the CSMS.</param>
+        public OCPPv2_1.CS.ClearTariffsResponse ClearTariffs(OCPPv2_1.CSMS.ClearTariffsRequest Request)
+        {
+
+            if (Request.EVSEId is OCPPv2_1.EVSE_Id evse && evse.Value != 0 && !EVSEs.Any(known => known.Id == evse.Value))
+            {
+
+                Log.Notice($"The CSMS took the tariffs of EVSE {evse.Value} away, which this station does not have: refused.", "tariffs", "ocpp");
+
+                return new OCPPv2_1.CS.ClearTariffsResponse(
+                           Request,
+                           [ new OCPPv2_1.ClearTariffsResult(
+                                 OCPPv2_1.TariffClearStatus.Rejected,
+                                 StatusInfo: new OCPPv2_1.StatusInfo("UnknownEvse", $"This station has no EVSE {evse.Value}.")
+                             ) ]
+                       );
+
+            }
+
+            var named   = Request.TariffIds.Distinct().ToArray();
+            var gone    = new List<OCPPv2_1.Tariff_Id>();
+
+            lock (defaultTariffsLock)
+            {
+
+                foreach (var (evseId, tariff) in defaultTariffs.ToArray())
+                {
+
+                    if (Request.EVSEId is OCPPv2_1.EVSE_Id only && only.Value != evseId)
+                        continue;
+
+                    if (named.Length > 0 && !named.Contains(tariff.Id))
+                        continue;
+
+                    defaultTariffs.TryRemove(evseId, out _);
+
+                    if (!gone.Contains(tariff.Id))
+                        gone.Add(tariff.Id);
+
+                }
+
+            }
+
+            var where = Request.EVSEId is OCPPv2_1.EVSE_Id at
+                            ? at.Value == 0 ? " of every EVSE" : $" of EVSE {at.Value}"
+                            : "";
+
+            if (gone.Count > 0)
+                Log.Info($"The CSMS took the tariff{(gone.Count == 1 ? "" : "s")}{where} {String.Join(", ", gone.Select(id => $"'{id}'"))} away: the display no longer shows {(gone.Count == 1 ? "its" : "their")} price.",
+                         "tariffs", "ocpp", "kiosk");
+
+            var results = named.Length > 0
+                              ? named.Select(id => new OCPPv2_1.ClearTariffsResult(
+                                                       gone.Contains(id)
+                                                           ? OCPPv2_1.TariffClearStatus.Accepted
+                                                           : OCPPv2_1.TariffClearStatus.NoTariff,
+                                                       id
+                                                   )).ToArray()
+                              : gone.Count > 0
+                                    ? gone.Select(id => new OCPPv2_1.ClearTariffsResult(OCPPv2_1.TariffClearStatus.Accepted, id)).ToArray()
+                                    : [ new OCPPv2_1.ClearTariffsResult(OCPPv2_1.TariffClearStatus.NoTariff) ];
+
+            return new OCPPv2_1.CS.ClearTariffsResponse(
+                       Request,
+                       results
+                   );
+
+        }
+
+        #endregion
+
+        #region GetTariffs(Request)
+
+        /// <summary>
+        /// Which tariffs this station keeps - those in force at one EVSE, where
+        /// the CSMS names one other than 0 - and at which of its EVSEs each is
+        /// in force. A tariff of every EVSE that each of them has one of its own
+        /// in place of is kept still, at none.
+        /// </summary>
+        /// <param name="Request">The GetTariffs of the CSMS.</param>
+        public OCPPv2_1.CS.GetTariffsResponse GetTariffs(OCPPv2_1.CSMS.GetTariffsRequest Request)
+        {
+
+            var asked = Request.EVSEId is OCPPv2_1.EVSE_Id evse && evse.Value != 0
+                            ? (Byte?) evse.Value
+                            : null;
+
+            if (asked is Byte unknown && !EVSEs.Any(known => known.Id == unknown))
+                return new OCPPv2_1.CS.GetTariffsResponse(
+                           Request,
+                           OCPPv2_1.TariffGetStatus.Rejected,
+                           [],
+                           new OCPPv2_1.StatusInfo("UnknownEvse", $"This station has no EVSE {unknown}.")
+                       );
+
+            var assignments = new List<OCPPv2_1.TariffAssignment>();
+
+            foreach (var tariff in defaultTariffs.Values.DistinctBy(tariff => tariff.Id).OrderBy(tariff => tariff.Id.ToString()))
+            {
+
+                var inForceAt = EVSEs.Where (evse => DefaultTariffOf(evse.Id)?.Id == tariff.Id).
+                                      Select(evse => OCPPv2_1.EVSE_Id.Parse(evse.Id)).
+                                      ToArray();
+
+                if (asked is Byte only && !inForceAt.Any(evse => evse.Value == only))
+                    continue;
+
+                assignments.Add(new OCPPv2_1.TariffAssignment(
+                                    tariff.Id,
+                                    OCPPv2_1.TariffKind.DefaultTariff,
+                                    inForceAt,
+                                    ValidFrom: tariff.ValidFrom
+                                ));
+
+            }
+
+            return new OCPPv2_1.CS.GetTariffsResponse(
+                       Request,
+                       assignments.Count > 0
+                           ? OCPPv2_1.TariffGetStatus.Accepted
+                           : OCPPv2_1.TariffGetStatus.NoTariff,
+                       assignments
+                   );
+
+        }
+
+        #endregion
+
         #region TariffJSON(EVSEId, Now)
 
         /// <summary>
@@ -202,7 +345,9 @@ namespace cloud.charging.open.ChargingStation
                        new JProperty("energy",        energy),
                        new JProperty("chargingTime",  charging),
                        new JProperty("idleTime",      idle),
-                       new JProperty("fixedFee",      fixedFee)
+                       new JProperty("fixedFee",      fixedFee),
+                       new JProperty("minCost",       CostJSON(tariff.MinCost)),
+                       new JProperty("maxCost",       CostJSON(tariff.MaxCost))
                    );
 
         }
@@ -243,6 +388,24 @@ namespace cloud.charging.open.ChargingStation
                    );
 
         }
+
+        #endregion
+
+        #region (private) CostJSON(Cost)
+
+        /// <summary>
+        /// The least or most a charge costs, gross: as the CSMS gave it with
+        /// its taxes, or else without them, times one and its tax rates.
+        /// </summary>
+        private static Decimal? CostJSON(OCPPv2_1.Price? Cost)
+
+            => Cost is OCPPv2_1.Price cost
+                   ? cost.IncludingTaxes is Decimal gross
+                         ? Math.Round(gross, GrossDecimals, MidpointRounding.AwayFromZero)
+                         : cost.ExcludingTaxes is Decimal net
+                               ? Math.Round(net * (1 + cost.TaxRates.Sum(rate => rate.Tax.Value) / 100m), GrossDecimals, MidpointRounding.AwayFromZero)
+                               : null
+                   : null;
 
         #endregion
 

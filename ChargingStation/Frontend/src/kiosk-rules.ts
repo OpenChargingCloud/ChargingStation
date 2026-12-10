@@ -422,7 +422,8 @@ export interface KioskPrice {
 
 /**
  * The price of charging at an outlet: per kWh, per minute of charging, per
- * minute standing there after it, and once a charge.
+ * minute standing there after it, and once a charge - and the least and the
+ * most a charge costs, gross, where the tariff says so.
  */
 export interface KioskTariff {
     id:            string;
@@ -432,6 +433,8 @@ export interface KioskTariff {
     chargingTime:  KioskPrice | null;
     idleTime:      KioskPrice | null;
     fixedFee:      KioskPrice | null;
+    minCost?:      number | null;
+    maxCost?:      number | null;
 }
 
 export type PriceKind = 'energy' | 'chargingTime' | 'idleTime' | 'fixedFee';
@@ -459,6 +462,21 @@ export function pricesToShow(Tariff: KioskTariff): { kind: PriceKind; price: Kio
         return [ { kind, price } ];
 
     });
+
+}
+
+/**
+ * The least and the most a charge costs, where they are worth a line: a least
+ * of nothing is no least, and a most of nothing no price.
+ */
+export function costLimitsOf(Tariff: KioskTariff): { least: number | null; most: number | null } | null {
+
+    const least = Tariff.minCost != null && Tariff.minCost > 0 ? Tariff.minCost : null;
+    const most  = Tariff.maxCost != null && Tariff.maxCost > 0 ? Tariff.maxCost : null;
+
+    return least === null && most === null
+               ? null
+               : { least, most };
 
 }
 
