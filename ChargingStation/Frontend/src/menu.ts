@@ -22,6 +22,8 @@ export const stationMenu: MenuEntry[] = [
         nodeMenu.dns,
         nodeMenu.nts,
         nodeMenu.ssh,
+        nodeMenu.sshPeers,
+        nodeMenu.fileServers,
         { path: '/configuration/v2g',             label: 'V2G',              icon: 'fa-car-side',        permission: [ 'v2g:read' ]          },
         { path: '/configuration/power',           label: 'Grid connection',  icon: 'fa-bolt',            permission: [ 'power:read' ]        },
         { path: '/configuration/display',         label: 'Display',          icon: 'fa-desktop',         permission: [ 'display:read' ]      },
