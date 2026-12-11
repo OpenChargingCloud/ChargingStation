@@ -192,7 +192,7 @@ namespace cloud.charging.open.ChargingStation
         /// What the operator takes of the given EMSP's tickets at the most, or
         /// null for whatever a ticket says.
         /// </summary>
-        public TicketLimits? LimitsOf(String EMSP)
+        public StationTicketLimits? LimitsOf(String EMSP)
             => TicketsConfiguration.LimitsOf(EMSP);
 
         #endregion
@@ -595,7 +595,7 @@ namespace cloud.charging.open.ChargingStation
             if (!TicketsConfiguration.TryParseLimits(JSON["limits"], "limits", out var limits, out Error))
                 return false;
 
-            var changed = new TicketsConfiguration(limits ?? new Dictionary<String, TicketLimits>());
+            var changed = new TicketsConfiguration(limits ?? new Dictionary<String, StationTicketLimits>());
 
             lock (ticketsLock)
             {

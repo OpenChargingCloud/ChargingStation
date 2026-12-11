@@ -407,7 +407,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.Multiple(() => {
 
                 Assert.That(started.EVSE,                                    Is.EqualTo((Byte) 1));
-                Assert.That(started.Limits,                                  Is.EqualTo(new TicketLimits(11, 120, 20)), "not narrowed to the operator's 11 kW");
+                Assert.That(started.Limits,                                  Is.EqualTo(new StationTicketLimits(11, 120, 20)), "not narrowed to the operator's 11 kW");
                 Assert.That(started.TransactionId,                           Is.Not.Null);
 
                 Assert.That(now.Session?.Method,                             Is.EqualTo(AuthorizationMethod.ChargingTicket));

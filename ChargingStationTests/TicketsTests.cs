@@ -620,13 +620,13 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.Multiple(() => {
 
-                Assert.That(tickets!.LimitsOf("DE*GDF"),  Is.EqualTo(new TicketLimits(KWh: 20.5m)),             "its own entry, and nothing of \"*\"");
-                Assert.That(tickets.LimitsOf("de*gdf"),   Is.EqualTo(new TicketLimits(KWh: 20.5m)),             "asked in lower case");
-                Assert.That(tickets.LimitsOf("DE*XYZ"),   Is.EqualTo(new TicketLimits(KW: 11m, Minutes: 120)),  "an EMSP without an entry");
+                Assert.That(tickets!.LimitsOf("DE*GDF"),  Is.EqualTo(new StationTicketLimits(KWh: 20.5m)),             "its own entry, and nothing of \"*\"");
+                Assert.That(tickets.LimitsOf("de*gdf"),   Is.EqualTo(new StationTicketLimits(KWh: 20.5m)),             "asked in lower case");
+                Assert.That(tickets.LimitsOf("DE*XYZ"),   Is.EqualTo(new StationTicketLimits(KW: 11m, Minutes: 120)),  "an EMSP without an entry");
 
                 Assert.That(new TicketsConfiguration().LimitsOf("DE*GDF"), Is.Null, "no limits at all");
 
-                var own = new TicketsConfiguration(new Dictionary<String, TicketLimits> { [EMSP] = new (KW: 7m) });
+                var own = new TicketsConfiguration(new Dictionary<String, StationTicketLimits> { [EMSP] = new (KW: 7m) });
                 Assert.That(own.LimitsOf("DE*XYZ"),       Is.Null, "an EMSP without an entry, and no \"*\"");
 
             });
@@ -677,7 +677,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.OK), await response.Content.ReadAsStringAsync());
 
             Assert.Multiple(() => {
-                Assert.That(Station.LimitsOf("DE*XYZ"),  Is.EqualTo(new TicketLimits(KW: 3.7m)));
+                Assert.That(Station.LimitsOf("DE*XYZ"),  Is.EqualTo(new StationTicketLimits(KW: 3.7m)));
                 Assert.That(Station.LimitsOf(EMSP),      Is.Null, "the limits were not replaced all at once");
             });
 
@@ -692,7 +692,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.Multiple(() => {
                 Assert.That(refused.IsSuccessStatusCode,  Is.False, "a kWh of 0 was taken");
-                Assert.That(Station.LimitsOf("DE*XYZ"),   Is.EqualTo(new TicketLimits(KW: 3.7m)), "a refused change changed something");
+                Assert.That(Station.LimitsOf("DE*XYZ"),   Is.EqualTo(new StationTicketLimits(KW: 3.7m)), "a refused change changed something");
             });
 
         }
@@ -766,7 +766,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Tickets("limit", "de*xyz", "kW=7.4", "minutes=90");
 
-            Assert.That(Station.LimitsOf("DE*XYZ"), Is.EqualTo(new TicketLimits(KW: 7.4m, Minutes: 90)));
+            Assert.That(Station.LimitsOf("DE*XYZ"), Is.EqualTo(new StationTicketLimits(KW: 7.4m, Minutes: 90)));
 
             await Tickets("limit", EMSP, "remove");
 
@@ -777,7 +777,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.Multiple(() => {
                 Assert.That(refused.Single(),             Does.Contain("kWh"), "the refusal does not say what");
-                Assert.That(Station.LimitsOf("DE*NONE"),  Is.EqualTo(new TicketLimits(KW: 11m, Minutes: 120)), "a refused limit changed something");
+                Assert.That(Station.LimitsOf("DE*NONE"),  Is.EqualTo(new StationTicketLimits(KW: 11m, Minutes: 120)), "a refused limit changed something");
                 Assert.That(halfSaid.Single(),            Does.StartWith("Usage:"));
             });
 

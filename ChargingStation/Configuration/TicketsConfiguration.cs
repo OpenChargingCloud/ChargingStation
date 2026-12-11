@@ -52,7 +52,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// </para>
     /// </remarks>
     /// <param name="Limits">The limits by EMSP, "*" for every other one; null where the file has no opinion.</param>
-    public sealed record TicketsConfiguration(IReadOnlyDictionary<String, TicketLimits>? Limits = null)
+    public sealed record TicketsConfiguration(IReadOnlyDictionary<String, StationTicketLimits>? Limits = null)
     {
 
         #region Data
@@ -112,7 +112,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// own entry, else the one of "*", else null - whatever a ticket says.
         /// </summary>
         /// <param name="EMSP">The EMSP, as its party: "DE*GDF".</param>
-        public TicketLimits? LimitsOf(String EMSP)
+        public StationTicketLimits? LimitsOf(String EMSP)
 
             => Limits is null
                    ? null
@@ -161,7 +161,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// <param name="Error">What is wrong with them.</param>
         public static Boolean TryParseLimits(JToken?                                             JSON,
                                              String                                              Where,
-                                             out IReadOnlyDictionary<String, TicketLimits>?      Limits,
+                                             out IReadOnlyDictionary<String, StationTicketLimits>?      Limits,
                                              [NotNullWhen(false)] out String?                    Error)
         {
 
@@ -183,7 +183,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
                 return false;
             }
 
-            var limits = new Dictionary<String, TicketLimits>(StringComparer.Ordinal);
+            var limits = new Dictionary<String, StationTicketLimits>(StringComparer.Ordinal);
 
             foreach (var entry in entries.Properties())
             {
@@ -221,7 +221,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
                     return false;
                 }
 
-                limits[emsp] = new TicketLimits(kW, minutes, kWh);
+                limits[emsp] = new StationTicketLimits(kW, minutes, kWh);
 
             }
 
@@ -320,7 +320,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// <summary>
         /// Limits as the file keeps them - only what they say.
         /// </summary>
-        public static JObject LimitsToJSON(TicketLimits Limits)
+        public static JObject LimitsToJSON(StationTicketLimits Limits)
         {
 
             var json = new JObject();

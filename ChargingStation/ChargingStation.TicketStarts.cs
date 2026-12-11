@@ -391,11 +391,11 @@ namespace cloud.charging.open.ChargingStation
         /// timer that looks.
         /// </summary>
         private sealed class TicketWatch(ChargingSession  Session,
-                                         TicketLimits     Limits,
+                                         StationTicketLimits     Limits,
                                          Decimal?         MeterStart_Wh)
         {
             public ChargingSession  Session        { get; } = Session;
-            public TicketLimits     Limits         { get; } = Limits;
+            public StationTicketLimits     Limits         { get; } = Limits;
             public Decimal?         MeterStart_Wh  { get; } = MeterStart_Wh;
             public ITimer?          Timer          { get; set; }
         }
@@ -410,7 +410,7 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         private void WatchTicketLimits(Byte             EVSEId,
                                        ChargingSession  Session,
-                                       TicketLimits     Limits)
+                                       StationTicketLimits     Limits)
         {
 
             if (Limits.KWh is null && Limits.Minutes is null)

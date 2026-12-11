@@ -110,7 +110,7 @@ namespace cloud.charging.open.ChargingStation.Tickets
         public String?                  TransactionId   { get; }
 
         /// <summary>The limits the charge is held to: the ticket's, narrowed to the operator's.</summary>
-        public TicketLimits?            Limits          { get; }
+        public StationTicketLimits?            Limits          { get; }
 
         #endregion
 
@@ -122,7 +122,7 @@ namespace cloud.charging.open.ChargingStation.Tickets
                             OfflineTicketDecision?  Decision,
                             Byte?                   EVSE,
                             String?                 TransactionId,
-                            TicketLimits?           Limits)
+                            StationTicketLimits?           Limits)
         {
             this.Started        = Started;
             this.Reason         = Reason;
@@ -139,7 +139,7 @@ namespace cloud.charging.open.ChargingStation.Tickets
         public static TicketStart Start(OfflineTicketDecision  Decision,
                                         Byte                   EVSE,
                                         String?                TransactionId,
-                                        TicketLimits           Limits)
+                                        StationTicketLimits           Limits)
 
             => new (true, null, null, Decision, EVSE, TransactionId, Limits);
 
