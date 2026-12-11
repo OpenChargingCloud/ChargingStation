@@ -43,6 +43,7 @@ using cloud.charging.open.protocols.OCPP.Node;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 using cloud.charging.open.protocols.WWCP.Node.KeyPins;
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 
 #endregion
 
@@ -758,6 +759,86 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(newTrust[2]!["setVariableResult"]![0]!.Value<String>("attributeStatus"),
                                                                                           Is.EqualTo("Accepted"), newTrust.ToString());
                 Assert.That(station.Connections.Connections.Single().SshProbationTime,    Is.EqualTo(TimeSpan.FromSeconds(120)));
+            });
+
+        }
+
+        #endregion
+
+        #region ASignedPinSetSaysHowSSHFPRecordsAreTaken_AndOnlyClearsTheHostKeysAdoptedFromThem()
+
+        /// <summary>
+        /// SSHFP, SSHFPUpdates and SSHFPHostKeyPins of SSHClientController are what TrustOnFirstUse
+        /// is: they say how far the server is believed beyond its pins, so a signed pin set says them,
+        /// within the time window of its signature - an unsigned one and one signed a month before do
+        /// not. The host keys adopted from SSHFP records are written by the station from the records
+        /// alone: a pin set only clears them, and the next login adopts anew (white paper "SSH Host
+        /// Key Fingerprints in the DNS", section 9).
+        /// </summary>
+        [Test]
+        public async Task ASignedPinSetSaysHowSSHFPRecordsAreTaken_AndOnlyClearsTheHostKeysAdoptedFromThem()
+        {
+
+            var signer    = ECCKeyPair.GenerateKeys()!;
+
+            Assert.That(station!.Connections.TryAddPinSetSigner(Convert.ToBase64String(signer.PublicKeyBytes), "The CSMS", out var error, out _),
+                        Is.True, error);
+
+            Assert.That(station.Connections.TryAddConnection(I18NString.Create("CSMS over SSH"), URL.Parse(SshURL()), "CSMS", true, null, null,
+                                                             out var id, out error,
+                                                             SshTrust: new SshTrustSettings("HostKey", null, null)),
+                        Is.True, error);
+
+            await Start();
+
+            await Until(() => station.Connections.Connections.Single().SshLearnedHostKey is not null, "Learning the host key", () => SaidOf(id!));
+
+            // Adopted as a login believed by SSHFP records adopts it - 127.0.0.1 has none to look up.
+            Assert.That(station.Connections.TryAdoptSshFPHostKeyPins(id!, URL.Parse(SshURL()), [], [ csms!.Fingerprint ], out error),
+                        Is.True, error);
+
+            ConnectionEntry Entry()
+                => station.Connections.Connections.Single();
+
+            static String?  Reason(JArray Answer, Int32 Index = 0)
+                => Answer[2]!["setVariableResult"]![Index]!["attributeStatusInfo"]?.Value<String>("reasonCode");
+
+            static String[] Statuses(JArray Answer)
+                => [ .. Answer[2]!["setVariableResult"]!.Select(result => result.Value<String>("attributeStatus")!) ];
+
+            var monthAgo  = DateTimeOffset.UtcNow - TimeSpan.FromDays(30);
+
+            var unsigned  = await csms.Ask("SetVariables", PinSet(id!, null, 0, null,                        Others: [ ("SSHFP", "Off") ]));
+            var tooOld    = await csms.Ask("SetVariables", PinSet(id!, null, 0, signer, SignedAt: monthAgo,   Others: [ ("SSHFP", "Off") ]));
+
+            Assert.Multiple(() => {
+                Assert.That(Reason(unsigned),          Is.EqualTo("Unsigned"),   unsigned.ToString());
+                Assert.That(Reason(tooOld),            Is.EqualTo("OutOfTime"),  tooOld.  ToString());
+                Assert.That(Entry().SshFPLevel,        Is.EqualTo(SSHFPLevel.DNSSEC));
+            });
+
+            var level     = await csms.Ask("SetVariables", PinSet(id!, null, 0, signer, Others: [ ("SSHFP", "Resolver"), ("SSHFPUpdates", "FollowAndReport") ]));
+
+            Assert.Multiple(() => {
+                Assert.That(Statuses(level),           Is.All.EqualTo("Accepted"), level.ToString());
+                Assert.That(Entry().SshFPLevel,        Is.EqualTo(SSHFPLevel.Resolver));
+                Assert.That(Entry().SshFPUpdates,      Is.EqualTo(SSHFPUpdates.FollowAndReport));
+                Assert.That(Entry().SshFPHostKeyPins,  Is.EqualTo(new[] { csms.Fingerprint }), "saying the level took the adopted host keys away");
+            });
+
+            var written   = await csms.Ask("SetVariables", PinSet(id!, null, 0, signer, Others: [ ("SSHFPHostKeyPins", "SHA256:" + new String('Q', 43)) ]));
+
+            Assert.Multiple(() => {
+                Assert.That(Statuses(written),         Is.All.EqualTo("Rejected"), written.ToString());
+                Assert.That(Entry().SshFPHostKeyPins,  Is.EqualTo(new[] { csms.Fingerprint }), "a pin set wrote an adopted host key");
+            });
+
+            var cleared   = await csms.Ask("SetVariables", PinSet(id!, null, 0, signer, Others: [ ("SSHFPHostKeyPins", "") ]));
+
+            Assert.Multiple(() => {
+                Assert.That(Statuses(cleared),         Is.All.EqualTo("Accepted"), cleared.ToString());
+                Assert.That(Entry().SshFPHostKeyPins,  Is.Empty);
+                Assert.That(Entry().SshFPLevel,        Is.EqualTo(SSHFPLevel.Resolver), "clearing the adopted host keys changed the level");
             });
 
         }
