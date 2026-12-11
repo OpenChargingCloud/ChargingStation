@@ -490,8 +490,9 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// Under OCPP 1.6 the StartTransaction names the ticket by its EMSP and
         /// the whole of its id, "DE*GDF*" and 32 hexadecimal characters in
         /// lower case - 39 characters, beyond the CiString20 on purpose (Achim,
-        /// 2026-12-07) -, and carries no evidence - 1.6 has no customData; the
-        /// time limit ends the charge, which 1.6 has no reason for: "Other".
+        /// 2026-12-07) -, and carries the evidence in its customData, as the
+        /// TransactionEvent of OCPP 2.1 does (Achim, 2026-12-11); the time
+        /// limit ends the charge, which 1.6 has no reason for: "Other".
         /// </summary>
         [Test]
         public async Task OCPP16_TheIdTagIsTheEMSPAndTheWholeId_AndTheTimeLimitEndsItAsOther()
@@ -503,18 +504,25 @@ namespace cloud.charging.open.ChargingStation.Tests
             issuer = MakeIssuer();
             HoldTickets(Station);
 
-            var ticket   = MakeTicket(Minutes: 30, KWh: 100);
-            var started  = Start(ticket);
+            var ticket     = MakeTicket(Minutes: 30, KWh: 100);
+            var challenge  = Station.IssueTicketChallenge();
+            var request    = StartOf(ticket, challenge.Value);
+            var started    = Station.TryStartOnTicket(challenge.Value, ticket.Bytes, request);
 
             Assert.That(started.Started, Is.True, started.ToString());
 
-            var start    = (await Sent(csms, "StartTransaction", 1)).Single();
+            var start      = (await Sent(csms, "StartTransaction", 1)).Single();
+            var evidence   = start["customData"];
 
             Assert.Multiple(() => {
-                Assert.That(start.Value<String>("idTag"),  Is.EqualTo($"{started.Decision!.Ticket!.EMSP}*{started.Decision.IdToken}"));
-                Assert.That(start.Value<String>("idTag"),  Does.Match("^[A-Z]{2}\\*[A-Z0-9]{3}\\*[0-9a-f]{32}$"));
-                Assert.That(start.Value<String>("idTag"),  Has.Length.EqualTo(39));
-                Assert.That(start["customData"],           Is.Null);
+                Assert.That(start.Value<String>("idTag"),                   Is.EqualTo($"{started.Decision!.Ticket!.EMSP}*{started.Decision.IdToken}"));
+                Assert.That(start.Value<String>("idTag"),                   Does.Match("^[A-Z]{2}\\*[A-Z0-9]{3}\\*[0-9a-f]{32}$"));
+                Assert.That(start.Value<String>("idTag"),                   Has.Length.EqualTo(39));
+                Assert.That(evidence?.Value<String>("vendorId"),            Is.EqualTo("GraphDefined"));
+                Assert.That(evidence?.Value<String>("ticket"),              Is.EqualTo(Convert.ToBase64String(ticket.Bytes)));
+                Assert.That(evidence?.Value<String>("startRequest"),        Is.EqualTo(Convert.ToBase64String(request)));
+                Assert.That(evidence?.Value<String>("challenge"),           Is.EqualTo(Convert.ToBase64String(challenge.Value)));
+                Assert.That(evidence?["limits"]?.Value<Int32>("minutes"),   Is.EqualTo(30));
             });
 
             clock.Now += TimeSpan.FromMinutes(31);

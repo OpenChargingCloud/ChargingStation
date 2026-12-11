@@ -2047,7 +2047,7 @@ namespace cloud.charging.open.ChargingStation
             // And the ticket issuers and the status lists of the EMSPs whose
             // charging tickets this station starts on by itself - see
             // ChargingStation.Tickets.cs.
-            AttachTickets(chargingStation);
+            AttachTickets(chargePoint, chargingStation);
 
             // The name servers and the time servers, as WWCP_OCPP_Node shows
             // them to every node of either version.

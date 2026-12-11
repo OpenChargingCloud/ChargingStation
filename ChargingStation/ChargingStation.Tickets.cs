@@ -26,6 +26,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP.ChargingTickets;
 
+using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.ChargingStation.Configuration;
@@ -197,14 +198,59 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
-        #region (private) AttachTickets(ChargingStation)
+        #region (private) AttachTickets(ChargePoint, ChargingStation)
 
         /// <summary>
-        /// Answer what the CSMS gives of the EMSPs' tickets, over OCPP 2.1:
-        /// their ticket issuers and their status lists.
+        /// Answer what the CSMS gives of the EMSPs' tickets, over OCPP 2.1 and
+        /// over OCPP 1.6, where SetTicketIssuers and SetTicketStatus are messages
+        /// of their own as well (Achim, 2026-12-11): their ticket issuers and
+        /// their status lists.
         /// </summary>
-        private void AttachTickets(OCPPv2_1.CS.TestChargingStationNode ChargingStation)
+        private void AttachTickets(OCPPv1_6.TestChargePointNode         ChargePoint,
+                                   OCPPv2_1.CS.TestChargingStationNode  ChargingStation)
         {
+
+            ChargePoint.OCPP.IN.OnSetTicketIssuers += (timestamp, sender, connection, request, cancellationToken) => {
+
+                var taken = TrySetTicketIssuers(request.EMSP,
+                                                [.. request.Issuers.Select(issuer => (issuer.Algorithm, issuer.KeyId, issuer.PEM))],
+                                                out var reasonCode,
+                                                out var error);
+
+                return Task.FromResult(
+                           new OCPPv1_6.CP.SetTicketIssuersResponse(
+                               request,
+                               taken
+                                   ? OCPPv1_6.GenericStatus.Accepted
+                                   : OCPPv1_6.GenericStatus.Rejected,
+                               taken
+                                   ? null
+                                   : new OCPPv1_6.NetworkTimeStatusInfo(reasonCode!, error)
+                           )
+                       );
+
+            };
+
+            ChargePoint.OCPP.IN.OnSetTicketStatus += (timestamp, sender, connection, request, cancellationToken) => {
+
+                var taken = TryTakeTicketStatus(request.EMSP,
+                                                request.Status,
+                                                out var reasonCode,
+                                                out var error);
+
+                return Task.FromResult(
+                           new OCPPv1_6.CP.SetTicketStatusResponse(
+                               request,
+                               taken
+                                   ? OCPPv1_6.GenericStatus.Accepted
+                                   : OCPPv1_6.GenericStatus.Rejected,
+                               taken
+                                   ? null
+                                   : new OCPPv1_6.NetworkTimeStatusInfo(reasonCode!, error)
+                           )
+                       );
+
+            };
 
             ChargingStation.OCPP.IN.OnSetTicketIssuers += (timestamp, sender, connection, request, cancellationToken) => {
 

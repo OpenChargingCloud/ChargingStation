@@ -356,7 +356,8 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// The evidence of a charge on a ticket, as the customData of its start
-        /// in OCPP 2.1 carries it (section 10.11): the ticket and the start
+        /// carries it (section 10.11) - the TransactionEvent Started of OCPP 2.1
+        /// and the StartTransaction of OCPP 1.6: the ticket and the start
         /// request as they came, and the challenge, Base64 - and the limits
         /// the charge was held to, the power among them, which OCPP's own
         /// transaction limits do not know.

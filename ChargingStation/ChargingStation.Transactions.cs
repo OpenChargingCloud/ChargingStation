@@ -571,8 +571,10 @@ namespace cloud.charging.open.ChargingStation
             // characters, longer than the CiString20 of 1.6 on purpose, as
             // Achim decided on 2026-12-07: by the 20 characters of section
             // 10.8 alone a CSMS cannot tell a ticket from a card, nor learn
-            // whose it is. Under OCPP 2.1 its start carries the ticket and the
-            // start request - in this event alone, not in every one (10.11).
+            // whose it is. Its start carries the ticket and the start request
+            // - in this event alone, not in every one (10.11): the
+            // TransactionEvent Started of OCPP 2.1, and the StartTransaction
+            // of OCPP 1.6 in its customData as well (Achim, 2026-12-11).
             if (Transaction.Ticket is TransactionTicket ticket)
             {
 
@@ -843,13 +845,20 @@ namespace cloud.charging.open.ChargingStation
             if (Message.Kind == StartTransactionKind)
             {
 
+                // Where it was started on a charging ticket, the evidence goes
+                // where OCPP 2.1 has it: in the customData of its start.
+                var ticket  = TransactionTicket.TryParse(payload["ticket"]);
+
                 var started = await OCPPv1_6.CP.IChargePointNodeExtensions.SendStartTransactionNotification(
                                         Node,
                                         OCPPv1_6.Connector_Id.Parse(payload["evse"]!.Value<Byte>()),
                                         idTag,
                                         timestamp,
                                         WattHour.FromWh(meter_Wh),
-                                        Destination: SourceRouting.To(Destination)
+                                        CustomData:   ticket is not null
+                                                          ? new CustomData(Vendor_Id.GraphDefined, TicketEvidenceJSON(ticket))
+                                                          : null,
+                                        Destination:  SourceRouting.To(Destination)
                                     );
 
                 if (started.Result.ResultCode != ResultCode.OK)

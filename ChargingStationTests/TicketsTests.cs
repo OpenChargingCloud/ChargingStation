@@ -56,7 +56,7 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// The charging tickets this station starts on by itself (white paper
     /// "Charging Tickets", section 10): who it is to a ticket - the
     /// operator's party id and country, the id of each EVSE -, the ticket
-    /// issuers and the status lists the CSMS gives over OCPP 2.1, all or
+    /// issuers and the status lists the CSMS gives over OCPP 2.1 or 1.6, all or
     /// nothing and kept over a restart, the clock floor they raise, and what
     /// the operator takes of each EMSP's tickets at the most - in the file, at
     /// the JSON API and at the console.
@@ -200,18 +200,19 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) Registered(CSMS) / Ask(CSMS, Action, Payload) / SetIssuers(...) / SetStatus(...)
+        #region (private) Registered(CSMS, Version = "2.1") / Ask(CSMS, Action, Payload) / SetIssuers(...) / SetStatus(...)
 
-        private async Task Registered(CSMS CSMS)
+        private async Task Registered(CSMS    CSMS,
+                                      String  Version = "2.1")
         {
 
-            Assert.That(Station.Connections.TryAddConnection(I18NString.Create("A CSMS of OCPP 2.1"), URL.Parse($"ws://127.0.0.1:{CSMS.Port}/cs001"), "CSMS", true, null, null,
-                                                             out _, out var error, OCPPVersion: "2.1"),
+            Assert.That(Station.Connections.TryAddConnection(I18NString.Create($"A CSMS of OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{CSMS.Port}/cs001"), "CSMS", true, null, null,
+                                                             out _, out var error, OCPPVersion: Version),
                         Is.True, error);
 
             _ = Station.SendBootNotifications();
 
-            Assert.That(await Within(() => Station.RegistrationJSON()["2.1"]?["state"]?.Value<String>() == "Accepted"), Is.True,
+            Assert.That(await Within(() => Station.RegistrationJSON()[Version]?["state"]?.Value<String>() == "Accepted"), Is.True,
                         $"the station did not register: {Station.RegistrationJSON().ToString(Formatting.None)}");
 
         }
@@ -339,6 +340,39 @@ namespace cloud.charging.open.ChargingStation.Tests
             {
                 await again.DisposeAsync();
             }
+
+        }
+
+        #endregion
+
+        #region OCPP16_TheIssuersAndTheStatusList_AreTakenAsOverOCPP21()
+
+        /// <summary>
+        /// A CSMS of OCPP 1.6 gives the issuers and the status list with the
+        /// same two messages (Achim, 2026-12-11): taken as over OCPP 2.1, and
+        /// refused with the same reasons in the statusInfo.
+        /// </summary>
+        [Test]
+        public async Task OCPP16_TheIssuersAndTheStatusList_AreTakenAsOverOCPP21()
+        {
+
+            await using var csms  = new CSMS();
+            await Registered(csms, "1.6");
+
+            var issuer            = MakeIssuer();
+            var stranger          = MakeIssuer();
+            var iat               = HoursAgo(1);
+
+            IsRejected(await SetStatus (csms, SignedList(issuer, iat)),                         ChargingStation.UnknownIssuerReason, "a list without an issuer held");
+            IsAccepted(await SetIssuers(csms, Given(issuer)),                                   "the issuers were not taken");
+            IsRejected(await SetIssuers(csms, ("ES256", stranger.KeyIdHex, issuer.PEM)),         ChargingStation.InvalidIssuerReason, "a kid not of its certificate");
+            IsAccepted(await SetStatus (csms, SignedList(issuer, iat, TicketId(1), TicketId(2))), "the status list was not taken");
+
+            Assert.Multiple(() => {
+                Assert.That(Station.IssuersOf(EMSP).Select(held => Convert.ToHexString(held.KeyId)),  Is.EqualTo(new[] { issuer.KeyIdHex }));
+                Assert.That(Station.StatusListOf(EMSP)?.Revoked.Count,                                Is.EqualTo(2));
+                Assert.That(Station.TicketClockFloor,                                                  Is.EqualTo(iat));
+            });
 
         }
 
