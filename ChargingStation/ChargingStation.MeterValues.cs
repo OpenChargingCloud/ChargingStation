@@ -398,7 +398,7 @@ namespace cloud.charging.open.ChargingStation
                                                 OCPPv2_1.Measurand.TryParse(sample.Value<String>("measurand") ?? "", out _)).
                                Select(sample => new OCPPv2_1.SampledValue(
                                                     sample["value"]!.AsDecimal(),
-                                                    Context:        OCPPv2_1.ReadingContext.SamplePeriodic,
+                                                    Context:        OCPPv2_1.ReadingContext.TryParse(sample.Value<String>("context") ?? "") ?? OCPPv2_1.ReadingContext.SamplePeriodic,
                                                     Measurand:      OCPPv2_1.Measurand.Parse(sample.Value<String>("measurand")!),
                                                     UnitOfMeasure:  sample.Value<String>("unit") switch {
                                                                         "Wh"  => OCPPv2_1.UnitsOfMeasure.Wh(),
@@ -426,7 +426,7 @@ namespace cloud.charging.open.ChargingStation
                                                 MeterValuesConfiguration.SupportedMeasurands.Contains(sample.Value<String>("measurand") ?? "")).
                                Select(sample => new OCPPv1_6.SampledValue(
                                                     sample["value"]!.AsDecimal().ToString(CultureInfo.InvariantCulture),
-                                                    Context:    OCPPv1_6.ReadingContexts.SamplePeriodic,
+                                                    Context:    sample.Value<String>("context") == "Other" ? OCPPv1_6.ReadingContexts.Other : OCPPv1_6.ReadingContexts.SamplePeriodic,
                                                     Measurand:  OCPPv1_6.MeasurandExtensions.Parse(sample.Value<String>("measurand")!),
                                                     Unit:       sample.Value<String>("unit") switch {
                                                                     "Wh"  => OCPPv1_6.UnitsOfMeasure.Wh,

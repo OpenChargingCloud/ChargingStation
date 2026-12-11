@@ -67,6 +67,44 @@ namespace cloud.charging.open.ChargingStation.Meters
 
 
     /// <summary>
+    /// What the session model of a meter said of the readings at a change of
+    /// the tariff, after a command or when asked.
+    /// </summary>
+    /// <param name="Done">Whether it was done, or read.</param>
+    /// <param name="Error">Why not.</param>
+    /// <param name="Reason">The meter's own code for why not, or 0: 10 there is no room for another reading.</param>
+    /// <param name="Known">Whether the meter takes such readings at all: false for a session model of before them.</param>
+    /// <param name="Pending">When the reading commanded for later is due.</param>
+    /// <param name="Changes">How many readings at a change of the tariff the session has.</param>
+    /// <param name="LastAt">When the last of them was taken.</param>
+    /// <param name="Last_kWh">What the meter stood at then.</param>
+    public sealed record TariffChangeAnswer(Boolean          Done,
+                                            String?          Error,
+                                            UInt16           Reason,
+                                            Boolean          Known,
+                                            DateTimeOffset?  Pending,
+                                            UInt16           Changes,
+                                            DateTimeOffset?  LastAt,
+                                            Decimal?         Last_kWh)
+    {
+
+        /// <summary>There is no room for another reading in the session's document.</summary>
+        public const UInt16 TooManyReadings = 10;
+
+        public static TariffChangeAnswer Failed(String  Error,
+                                                UInt16  Reason = 0)
+
+            => new (false, Error, Reason, true, null, 0, null, null);
+
+        public static TariffChangeAnswer NotKnown(String Error)
+
+            => new (false, Error, 0, false, null, 0, null, null);
+
+    }
+
+
+
+    /// <summary>
     /// The energy meter of one EVSE: read as the node reads every meter (see
     /// <see cref="MeterReader"/>), and the charging sessions it signs begun and
     /// ended through its session model.
@@ -131,23 +169,181 @@ namespace cloud.charging.open.ChargingStation.Meters
         /// <param name="Command">What to do: <see cref="MeterSessionModel.Start"/> or <see cref="MeterSessionModel.Stop"/>.</param>
         /// <param name="Parameters">The points to write first, each with its length and its text.</param>
         /// <param name="CancellationToken">To give up.</param>
-        public async Task<SessionCommandAnswer> Command(UInt16                                                        Command,
-                                                        IEnumerable<(UInt16 Point, UInt16 Length, String? Text)>      Parameters,
-                                                        CancellationToken                                             CancellationToken)
+        public Task<SessionCommandAnswer> Command(UInt16                                                        Command,
+                                                  IEnumerable<(UInt16 Point, UInt16 Length, String? Text)>      Parameters,
+                                                  CancellationToken                                             CancellationToken)
+
+            => OverTheSessionModel(
+                   ModbusOperation.Write,
+                   "beginning or ending a signed session is a write",
+                   async (connection, read, at, model, identity) => {
+
+                       var refused = await Write(connection, identity, at, Parameters.Select(parameter => (parameter.Point, MeterSessionModel.Encode(parameter.Text, parameter.Length))), Command, CancellationToken);
+
+                       if (refused is not null)
+                           return SessionCommandAnswer.Failed(
+                                      refused.Value.Why ?? $"The meter at {Endpoint} refused '{identity.Role}' to {(Command == MeterSessionModel.Start ? "begin" : "end")} the session.",
+                                      refused.Value.Reason
+                                  );
+
+                       var status = await read((UInt16) (at + MeterSessionModel.State), 1);
+                       var whose  = MeterSessionModel.Decode(await read((UInt16) (at + MeterSessionModel.CurrentSessionId), MeterSessionModel.SessionIdLength));
+
+                       String? publicKey = null;
+                       String? document  = null;
+
+                       if (status[0] == MeterSessionModel.StateStopped)
+                       {
+                           publicKey = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.PublicKeyLength), (UInt16) (at + MeterSessionModel.PublicKey));
+                           document  = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.DocumentLength),  (UInt16) (at + MeterSessionModel.Document));
+                       }
+
+                       log.Notice($"{About}: the meter at {Endpoint} was told to {(Command == MeterSessionModel.Start ? "begin" : "end")} the session '{whose}' " +
+                                  $"as '{identity.Label}' ({identity.Role}).",
+                                  "meter", "sessions");
+
+                       return new SessionCommandAnswer(true, null, 0, status[0], whose, publicKey, document);
+
+                   },
+                   why => SessionCommandAnswer.Failed(why),
+                   CancellationToken
+               );
+
+        #endregion
+
+        #region TariffChange(SessionId, TariffText, At, CancellationToken)
+
+        /// <summary>
+        /// Have the meter take a reading at a change of the tariff, OCMF "T",
+        /// into the session it measures: at the given moment by its own clock,
+        /// or at once where none is given or it has passed. Answers what the
+        /// model says afterwards: the reading waiting, and the last one taken.
+        /// </summary>
+        /// <param name="SessionId">The session meant: refused where another runs.</param>
+        /// <param name="TariffText">The tariff from that reading on, where it changes; null for a cut alone.</param>
+        /// <param name="At">When; null for at once.</param>
+        /// <param name="CancellationToken">To give up.</param>
+        public Task<TariffChangeAnswer> TariffChange(String           SessionId,
+                                                     String?          TariffText,
+                                                     DateTimeOffset?  At,
+                                                     CancellationToken CancellationToken)
+
+            => OverTheSessionModel(
+                   ModbusOperation.Write,
+                   "a reading at a change of the tariff is a write",
+                   async (connection, read, at, model, identity) => {
+
+                       if (model.Length < MeterSessionModel.LengthWithTariffChanges)
+                           return TariffChangeAnswer.NotKnown($"The meter at {Endpoint} takes no reading at a change of the tariff: its session model is of before them.");
+
+                       var seconds    = At is DateTimeOffset moment ? (UInt32) Math.Max(0, moment.ToUnixTimeSeconds()) : 0u;
+
+                       IEnumerable<(UInt16, UInt16[])> parameters = [
+                           (MeterSessionModel.SessionId,  MeterSessionModel.Encode(SessionId, MeterSessionModel.SessionIdLength)),
+                           (MeterSessionModel.At,         [ (UInt16) (seconds >> 16), (UInt16) (seconds & 0xFFFF) ])
+                       ];
+
+                       if (TariffText is not null)
+                           parameters = parameters.Append((MeterSessionModel.TariffText, MeterSessionModel.Encode(TariffText, MeterSessionModel.TariffTextLength)));
+
+                       var refused = await Write(connection, identity, at, parameters, MeterSessionModel.TariffChange, CancellationToken);
+
+                       if (refused is not null)
+                           return TariffChangeAnswer.Failed(
+                                      refused.Value.Why ?? $"The meter at {Endpoint} refused '{identity.Role}' a reading at a change of the tariff.",
+                                      refused.Value.Reason
+                                  );
+
+                       var answer = await TariffChangesOf(read, at);
+
+                       log.Notice($"{About}: the meter at {Endpoint} was told to take a reading at a change of the tariff into the session '{SessionId}' " +
+                                  (At is DateTimeOffset when && seconds > 0 ? $"at {when.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z " : "at once ") +
+                                  $"as '{identity.Label}' ({identity.Role}).",
+                                  "meter", "sessions");
+
+                       return answer;
+
+                   },
+                   why => TariffChangeAnswer.Failed(why),
+                   CancellationToken
+               );
+
+        #endregion
+
+        #region TariffChanges(CancellationToken)
+
+        /// <summary>
+        /// What the session model says of the readings at a change of the
+        /// tariff: the one waiting, how many there are, and the last one taken.
+        /// A read, over a connection shown the identity this station reads with.
+        /// </summary>
+        public Task<TariffChangeAnswer> TariffChanges(CancellationToken CancellationToken)
+
+            => OverTheSessionModel(
+                   ModbusOperation.Read,
+                   "reading the session model is a read",
+                   (connection, read, at, model, identity) =>
+                       model.Length < MeterSessionModel.LengthWithTariffChanges
+                           ? Task.FromResult(TariffChangeAnswer.NotKnown($"The meter at {Endpoint} takes no reading at a change of the tariff: its session model is of before them."))
+                           : TariffChangesOf(read, at),
+                   why => TariffChangeAnswer.Failed(why),
+                   CancellationToken
+               );
+
+        private static async Task<TariffChangeAnswer> TariffChangesOf(ReadRegisters  Read,
+                                                                      UInt16         At)
+        {
+
+            var registers  = await Read((UInt16) (At + MeterSessionModel.Pending), (UInt16) (MeterSessionModel.LengthWithTariffChanges - MeterSessionModel.Pending));
+
+            UInt32 Seconds(Int32 Point)
+                => ((UInt32) registers[Point - MeterSessionModel.Pending] << 16) | registers[Point - MeterSessionModel.Pending + 1];
+
+            var pending    = Seconds(MeterSessionModel.Pending);
+            var lastTime   = Seconds(MeterSessionModel.LastChangeTime);
+            var value      = registers[(MeterSessionModel.LastChangeValue - MeterSessionModel.Pending)..(MeterSessionModel.LengthWithTariffChanges - MeterSessionModel.Pending)].
+                                 Aggregate(0UL, (sum, register) => (sum << 16) | register);
+
+            return new TariffChangeAnswer(
+                       Done:      true,
+                       Error:     null,
+                       Reason:    0,
+                       Known:     true,
+                       Pending:   pending  == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(pending),
+                       Changes:   registers[MeterSessionModel.TariffChanges - MeterSessionModel.Pending],
+                       LastAt:    lastTime == 0 ? null : DateTimeOffset.FromUnixTimeSeconds(lastTime),
+                       Last_kWh:  lastTime == 0 ? null : value / 1_000_000m
+                   );
+
+        }
+
+        #endregion
+
+
+        #region (private) OverTheSessionModel(Operation, WhatItIs, Work, Failed, CancellationToken)
+
+        /// <summary>
+        /// Do something with the session model of the meter, over a connection
+        /// of its own shown the identity this station uses for the operation;
+        /// what goes wrong on the way is said in a sentence.
+        /// </summary>
+        private async Task<T> OverTheSessionModel<T>(ModbusOperation                                                                             Operation,
+                                                     String                                                                                      WhatItIs,
+                                                     Func<ModbusTLSConnection, ReadRegisters, UInt16, SunSpecModel, MeterIdentity, Task<T>>      Work,
+                                                     Func<String, T>                                                                             Failed,
+                                                     CancellationToken                                                                           CancellationToken)
         {
 
             if (Endpoint.IsOverAConnection)
-                return SessionCommandAnswer.Failed(
-                           $"The meter at {Endpoint} is read over a connection of this station, and signed sessions are begun and ended over Modbus/TLS only so far.");
+                return Failed($"The meter at {Endpoint} is read over a connection of this station, and signed sessions are begun and ended over Modbus/TLS only so far.");
 
-            var choice = identityFor(ModbusOperation.Write);
+            var choice = identityFor(Operation);
 
             using var identity = choice.Identity;
 
             if (identity is null)
-                return SessionCommandAnswer.Failed(
-                           $"There is no TLS identity to write to the meter at {Endpoint} with, and beginning or ending a signed session is a write. " +
-                           (choice.Why ?? "Choose the identity it is written with on the Meters page."));
+                return Failed($"There is no TLS identity to {(Operation == ModbusOperation.Write ? "write to" : "read")} the meter at {Endpoint} with, and {WhatItIs}. " +
+                              (choice.Why ?? "Choose the identity it is written with on the Meters page."));
 
             MeterJudgement? judgement = null;
 
@@ -173,84 +369,10 @@ namespace cloud.charging.open.ChargingStation.Meters
                 var device = await SunSpecDevice.Discover(read);
 
                 if (device.Sessions is not SunSpecModel model)
-                    return SessionCommandAnswer.Failed(
-                               $"The meter at {Endpoint} has no session model ({MeterSessionModel.Id}) among its models " +
-                               $"({String.Join(", ", device.Models.Select(m => m.Id))}), so it signs no charging session.");
+                    return Failed($"The meter at {Endpoint} has no session model ({MeterSessionModel.Id}) among its models " +
+                                  $"({String.Join(", ", device.Models.Select(m => m.Id))}), so it signs no charging session.");
 
-                var at = (UInt16) (model.Address + 2);
-
-                foreach (var (point, length, text) in Parameters)
-                {
-
-                    var registers = MeterSessionModel.Encode(text, length);
-
-                    for (var done = 0; done < registers.Length; done += MeterSessionModel.MaxWrite)
-                    {
-
-                        var answer = await connection.Exchange(
-                                               Endpoint.Unit,
-                                               ModbusPDU.BuildWriteMultipleRegisters(
-                                                   (UInt16) (at + point + done),
-                                                   registers[done..Math.Min(registers.Length, done + MeterSessionModel.MaxWrite)]
-                                               ),
-                                               DefaultTimeout,
-                                               CancellationToken
-                                           );
-
-                        if (ModbusPDU.TryGetException(answer) is ModbusExceptionCode refused)
-                            return SessionCommandAnswer.Failed($"The meter at {Endpoint} refused '{identity.Role}' writing the session's parameters: {refused}.");
-
-                    }
-
-                }
-
-                var commanded = await connection.Exchange(
-                                          Endpoint.Unit,
-                                          ModbusPDU.BuildWriteSingleRegister((UInt16) (at + MeterSessionModel.Command), Command),
-                                          DefaultTimeout,
-                                          CancellationToken
-                                      );
-
-                if (ModbusPDU.TryGetException(commanded) is ModbusExceptionCode code)
-                {
-
-                    // Why, where the meter says: its error registers are this
-                    // connection's.
-                    String? why    = null;
-                    UInt16  reason = 0;
-
-                    if (code != ModbusExceptionCode.IllegalFunction)
-                    {
-                        var error = await read((UInt16) (at + MeterSessionModel.Error), (UInt16) (MeterSessionModel.ErrorText + MeterSessionModel.ErrorTextLength - MeterSessionModel.Error));
-                        reason    = error[0];
-                        why       = MeterSessionModel.Decode(error[(MeterSessionModel.ErrorText - MeterSessionModel.Error)..]);
-                    }
-
-                    return SessionCommandAnswer.Failed(
-                               $"The meter at {Endpoint} refused '{identity.Role}' to {(Command == MeterSessionModel.Start ? "begin" : "end")} the session: " +
-                               (String.IsNullOrWhiteSpace(why) ? $"{code}." : why),
-                               reason
-                           );
-
-                }
-
-                var status = await read((UInt16) (at + MeterSessionModel.State), 1);
-                var whose  = MeterSessionModel.Decode(await read((UInt16) (at + MeterSessionModel.CurrentSessionId), MeterSessionModel.SessionIdLength));
-
-                String? publicKey = null;
-                String? document  = null;
-
-                if (status[0] == MeterSessionModel.StateStopped)
-                {
-                    publicKey = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.PublicKeyLength), (UInt16) (at + MeterSessionModel.PublicKey));
-                    document  = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.DocumentLength),  (UInt16) (at + MeterSessionModel.Document));
-                }
-
-                log.Notice($"{About}: the meter at {Endpoint} was told to {(Command == MeterSessionModel.Start ? "begin" : "end")} the session '{whose}' " +
-                           $"as '{identity.Label}' ({identity.Role}).",
-                           "meter", "sessions");
-
-                return new SessionCommandAnswer(true, null, 0, status[0], whose, publicKey, document);
+                return await Work(connection, read, (UInt16) (model.Address + 2), model, identity);
 
             }
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
@@ -259,26 +381,98 @@ namespace cloud.charging.open.ChargingStation.Meters
             }
             catch (Exception) when (judgement is { Accepted: false })
             {
-                return SessionCommandAnswer.Failed($"The meter at {Endpoint} is not believed: {judgement.Why ?? judgement.Outcome}");
+                return Failed($"The meter at {Endpoint} is not believed: {judgement.Why ?? judgement.Outcome}");
             }
             catch (AuthenticationException e)
             {
-                return SessionCommandAnswer.Failed($"The TLS handshake with the meter at {Endpoint} failed: {e.GetBaseException().Message}");
+                return Failed($"The TLS handshake with the meter at {Endpoint} failed: {e.GetBaseException().Message}");
             }
             catch (ModbusException e)
             {
-                return SessionCommandAnswer.Failed($"The meter at {Endpoint} refused '{identity.Role}': {e.Code}.");
+                return Failed($"The meter at {Endpoint} refused '{identity.Role}': {e.Code}.");
             }
             catch (NotASunSpecMeter e)
             {
-                return SessionCommandAnswer.Failed($"The meter at {Endpoint} answered, but not as a SunSpec meter this station can read: {e.Message}");
+                return Failed($"The meter at {Endpoint} answered, but not as a SunSpec meter this station can read: {e.Message}");
             }
             catch (Exception e)
             {
-                return SessionCommandAnswer.Failed($"The meter at {Endpoint} could not be told: {e.GetBaseException().Message}");
+                return Failed($"The meter at {Endpoint} could not be told: {e.GetBaseException().Message}");
             }
 
         }
+
+        #endregion
+
+        #region (private) Write(Connection, Identity, At, Parameters, Command, CancellationToken)
+
+        /// <summary>
+        /// Write the parameters of a command, then the command; null where the
+        /// meter took it, else why not - in its words, where it says them.
+        /// </summary>
+        private async Task<(String? Why, UInt16 Reason)?> Write(ModbusTLSConnection                       Connection,
+                                                                MeterIdentity                             Identity,
+                                                                UInt16                                    At,
+                                                                IEnumerable<(UInt16 Point, UInt16[] Registers)>  Parameters,
+                                                                UInt16                                    Command,
+                                                                CancellationToken                         CancellationToken)
+        {
+
+            foreach (var (point, registers) in Parameters)
+            {
+
+                for (var done = 0; done < registers.Length; done += MeterSessionModel.MaxWrite)
+                {
+
+                    var answer = await Connection.Exchange(
+                                           Endpoint.Unit,
+                                           ModbusPDU.BuildWriteMultipleRegisters(
+                                               (UInt16) (At + point + done),
+                                               registers[done..Math.Min(registers.Length, done + MeterSessionModel.MaxWrite)]
+                                           ),
+                                           DefaultTimeout,
+                                           CancellationToken
+                                       );
+
+                    if (ModbusPDU.TryGetException(answer) is ModbusExceptionCode refused)
+                        return ($"The meter at {Endpoint} refused '{Identity.Role}' writing the session's parameters: {refused}.", 0);
+
+                }
+
+            }
+
+            var commanded = await Connection.Exchange(
+                                      Endpoint.Unit,
+                                      ModbusPDU.BuildWriteSingleRegister((UInt16) (At + MeterSessionModel.Command), Command),
+                                      DefaultTimeout,
+                                      CancellationToken
+                                  );
+
+            if (ModbusPDU.TryGetException(commanded) is not ModbusExceptionCode code)
+                return null;
+
+            // Why, where the meter says: its error registers are this
+            // connection's.
+            String? why    = null;
+            UInt16  reason = 0;
+
+            if (code != ModbusExceptionCode.IllegalFunction)
+            {
+                var error = await Connection.ReadHoldingRegisters(Endpoint.Unit, (UInt16) (At + MeterSessionModel.Error), (UInt16) (MeterSessionModel.ErrorText + MeterSessionModel.ErrorTextLength - MeterSessionModel.Error), DefaultTimeout, CancellationToken);
+                reason    = error[0];
+                why       = MeterSessionModel.Decode(error[(MeterSessionModel.ErrorText - MeterSessionModel.Error)..]);
+            }
+
+            return (String.IsNullOrWhiteSpace(why)
+                        ? $"The meter at {Endpoint} refused '{Identity.Role}' command {Command}: {code}."
+                        : why,
+                    reason);
+
+        }
+
+        #endregion
+
+        #region (private static) TextBehindItsLength(Read, LengthAt, TextAt)
 
         /// <summary>
         /// A text whose length in bytes is in the register before it, in as many

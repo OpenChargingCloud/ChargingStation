@@ -735,7 +735,7 @@ namespace cloud.charging.open.ChargingStation
                                      eventType,
                                      timestamp,
                                      updated
-                                         ? OCPPv2_1.TriggerReason.MeterValuePeriodic
+                                         ? OCPPv2_1.TriggerReason.TryParse(payload["trigger"]?.Value<String>() ?? "") ?? OCPPv2_1.TriggerReason.MeterValuePeriodic
                                          : started
                                          ? payload["method"]?.Value<String>() == nameof(AuthorizationMethod.Remote) || remoteStartId is not null
                                                ? OCPPv2_1.TriggerReason.RemoteStart

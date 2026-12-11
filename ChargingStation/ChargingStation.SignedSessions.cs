@@ -153,6 +153,10 @@ namespace cloud.charging.open.ChargingStation
 
             signing[EVSEId] = signed.Id;
 
+            // Its tariff, where the EVSE has one: the price of energy may
+            // change during it - see ChargingStation.TariffChanges.cs.
+            KeepTheTariffOf(EVSEId, signed.Id, session.StartedAt);
+
             Keep(signed);
 
             Signing(EVSEId, () => Begin(meter, signed));
@@ -179,6 +183,9 @@ namespace cloud.charging.open.ChargingStation
             var stopped = TimeProvider.GetUtcNow();
             var signs   = signing.TryRemove(EVSEId, out var id) &&
                           SignedSessions.Of(id) is SignedSession;
+
+            if (id is not null)
+                ForgetTariffChanges(id);
 
             if (signs)
                 Signing(EVSEId, () => End(EVSEId, id!, stopped));
@@ -241,8 +248,11 @@ namespace cloud.charging.open.ChargingStation
             if (answer.Done)
             {
                 Keep(Signed with { State = SignedSessionState.Running });
+                await PlanTariffChange(Meter, Signed.Id, TimeProvider.GetUtcNow());
                 return;
             }
+
+            ForgetTariffChanges(Signed.Id);
 
             Log.Warning($"{Meter.About}: the session '{Signed.Id}' is not signed by its meter: {answer.Error}", "meter", "sessions");
 
@@ -557,6 +567,8 @@ namespace cloud.charging.open.ChargingStation
         {
 
             signingStops.Cancel();
+
+            ForgetAllTariffChanges();
 
             try
             {

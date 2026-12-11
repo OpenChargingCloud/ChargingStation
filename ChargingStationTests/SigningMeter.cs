@@ -40,7 +40,10 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// OpenChargingCloud's Modbus/TLS meter has it: the parameters of a command
     /// each connection's own, a session begun and ended by the command
     /// register, and the document it ends in signed - with the key of
-    /// ChargyCore's OCMF fixtures, whose private half is 1.
+    /// ChargyCore's OCMF fixtures, whose private half is 1. It takes readings
+    /// at a change of the tariff, OCMF "T" - at once, or at a moment it is
+    /// given, which it takes as soon as it is asked anything after it - unless
+    /// it is made as a meter of before them.
     /// </summary>
     internal sealed class SigningMeter : IModbusBackendFactory
     {
@@ -72,8 +75,27 @@ namespace cloud.charging.open.ChargingStation.Tests
         public IReadOnlySet<UInt16>  Commanded
             => Enumerable.Range(At + MeterSessionModel.Command, 1).
                    Concat(Enumerable.Range(At + MeterSessionModel.SessionId, MeterSessionModel.CurrentSessionId - MeterSessionModel.SessionId)).
+                   Concat(KnowsTariffChanges ? Enumerable.Range(At + MeterSessionModel.At, 2) : []).
                    Select(address => (UInt16) address).
                    ToHashSet();
+
+        /// <summary>Whether it takes readings at a change of the tariff: false for a meter of before them.</summary>
+        public Boolean       KnowsTariffChanges  { get; }
+
+        /// <summary>The length of its session model.</summary>
+        public UInt16        ModelLength      => KnowsTariffChanges ? MeterSessionModel.LengthWithTariffChanges : MeterSessionModel.Length;
+
+        /// <summary>Each command 3 it was given, in order: when for, and the tariff from then on.</summary>
+        public List<(DateTimeOffset? At, String? TariffText)>  TariffChangeCommands  { get; } = [];
+
+        /// <summary>The readings at a change of the tariff of the running or the last stopped session.</summary>
+        public List<(DateTimeOffset At, Decimal Value, String? TariffText)>  Changes  { get; } = [];
+
+        /// <summary>The reading commanded for later, where one waits.</summary>
+        public (DateTimeOffset At, String? TariffText)?  Waiting  { get; private set; }
+
+        /// <summary>What each reading at a change adds, in kWh.</summary>
+        public Decimal       PerChange        { get; set; } = 2.5m;
 
         /// <summary>What each start was given, in order: the points by name.</summary>
         public List<Dictionary<String, String?>>  Starts  { get; } = [];
@@ -104,8 +126,10 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #region Constructor(s)
 
-        public SigningMeter()
+        public SigningMeter(Boolean KnowsTariffChanges = true)
         {
+
+            this.KnowsTariffChanges = KnowsTariffChanges;
 
             Image = new SunSpecImage().
                         Common("Signer", "SM-1", "1.0", "SNSIGN").
@@ -113,7 +137,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                             image.Write(at, 480, 160, 160, 160, unchecked((UInt16) (-1)));
                             image.Write(at + 16, 1104, 368, 368, 368, 1);
                         }).
-                        Model(MeterSessionModel.Id, MeterSessionModel.Length, (image, at) => At = at).
+                        Model(MeterSessionModel.Id, KnowsTariffChanges ? MeterSessionModel.LengthWithTariffChanges : MeterSessionModel.Length, (image, at) => At = at).
                         End();
 
         }
@@ -139,7 +163,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         private sealed class Connection(SigningMeter Meter) : IModbusBackend
         {
 
-            private readonly UInt16[]  given      = new UInt16[MeterSessionModel.Length];
+            private readonly UInt16[]  given      = new UInt16[MeterSessionModel.LengthWithTariffChanges];
             private          UInt16    error;
             private          String    errorText  = "";
 
@@ -164,7 +188,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                                 var point = first + i - Meter.At;
 
-                                if (point >= 0 && point < MeterSessionModel.Length)
+                                if (point >= 0 && point < Meter.ModelLength)
                                     values[i] = At(point);
 
                                 else
@@ -230,6 +254,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                     else if (point >= MeterSessionModel.SessionId && point < MeterSessionModel.CurrentSessionId)
                         given[point] = Values[i];
 
+                    else if (Meter.KnowsTariffChanges && point >= MeterSessionModel.At && point < MeterSessionModel.At + 2)
+                        given[point] = Values[i];
+
                     else
                         return ModbusPDU.BuildException(Function, ModbusExceptionCode.IllegalDataAddress);
 
@@ -243,7 +270,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                             Text(MeterSessionModel.Identification,      MeterSessionModel.IdentificationLength),
                                                             Text(MeterSessionModel.ChargePointIdType,   MeterSessionModel.ChargePointIdTypeLength),
                                                             Text(MeterSessionModel.ChargePointId,       MeterSessionModel.ChargePointIdLength),
-                                                            Text(MeterSessionModel.TariffText,          MeterSessionModel.TariffTextLength));
+                                                            Text(MeterSessionModel.TariffText,          MeterSessionModel.TariffTextLength),
+                                                            ((UInt32) given[MeterSessionModel.At] << 16) | given[MeterSessionModel.At + 1]);
 
                 Array.Clear(given);
 
@@ -264,6 +292,30 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                 lock (Meter.sync)
                 {
+
+                    Meter.CatchUp();
+
+                    if (Point >= MeterSessionModel.At && Point < MeterSessionModel.LengthWithTariffChanges)
+                    {
+
+                        var last    = Meter.Changes.Count > 0 ? Meter.Changes[^1] : ((DateTimeOffset At, Decimal Value, String? TariffText)?) null;
+                        var pending = Meter.Waiting is { } waiting ? (UInt32) waiting.At.ToUnixTimeSeconds() : 0u;
+                        var time    = last is { } l ? (UInt32) l.At.ToUnixTimeSeconds() : 0u;
+                        var mWh     = last is { } v ? (UInt64) (v.Value * 1_000_000m) : 0UL;
+
+                        return Point switch {
+                                   MeterSessionModel.At                  => given[Point],
+                                   MeterSessionModel.At + 1              => given[Point],
+                                   MeterSessionModel.Pending             => (UInt16) (pending >> 16),
+                                   MeterSessionModel.Pending + 1         => (UInt16) pending,
+                                   MeterSessionModel.TariffChanges       => (UInt16) Meter.Changes.Count,
+                                   MeterSessionModel.LastChangeTime      => (UInt16) (time >> 16),
+                                   MeterSessionModel.LastChangeTime + 1  => (UInt16) time,
+                                   >= MeterSessionModel.LastChangeValue  => (UInt16) (mWh >> (16 * (3 - (Point - MeterSessionModel.LastChangeValue)))),
+                                   _                                     => 0
+                               };
+
+                    }
 
                     if (Point == MeterSessionModel.State)
                         return Meter.Running is not null ? MeterSessionModel.StateRunning
@@ -291,7 +343,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                     if (Point == MeterSessionModel.DocumentLength)
                         return (UInt16) MeterSessionModel.BytesOf(document);
 
-                    if (Point >= MeterSessionModel.Document)
+                    if (Point >= MeterSessionModel.Document && Point < MeterSessionModel.Document + MeterSessionModel.DocumentRegisters)
                         return MeterSessionModel.Encode(document, MeterSessionModel.DocumentRegisters)[Point - MeterSessionModel.Document];
 
                     return Point is >= MeterSessionModel.SessionId and < MeterSessionModel.CurrentSessionId
@@ -309,7 +361,24 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) Do(Command, SessionId, IT, ID, CT, CI, TT)
+        #region (private) CatchUp()
+
+        /// <summary>
+        /// The reading commanded for later, taken where its moment came: at
+        /// that moment. Called with the meter locked.
+        /// </summary>
+        private void CatchUp()
+        {
+            if (Running is not null && Waiting is { } waiting && waiting.At <= DateTimeOffset.UtcNow)
+            {
+                Changes.Add((waiting.At, Counter + PerChange * (Changes.Count + 1), waiting.TariffText));
+                Waiting = null;
+            }
+        }
+
+        #endregion
+
+        #region (private) Do(Command, SessionId, IT, ID, CT, CI, TT, At)
 
         private (UInt16 Error, String Why) Do(UInt16   Command,
                                               String?  SessionId,
@@ -317,11 +386,14 @@ namespace cloud.charging.open.ChargingStation.Tests
                                               String?  Identification,
                                               String?  ChargePointIdType,
                                               String?  ChargePointId,
-                                              String?  TariffText)
+                                              String?  TariffText,
+                                              UInt32   At)
         {
 
             lock (sync)
             {
+
+                CatchUp();
 
                 if (Command == MeterSessionModel.Start)
                 {
@@ -342,6 +414,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                     RunningSince  = DateTimeOffset.UtcNow;
                     Current       = SessionId;
                     Document = null;
+                    Changes.Clear();
+                    Waiting       = null;
 
                     return (0, "");
 
@@ -358,12 +432,40 @@ namespace cloud.charging.open.ChargingStation.Tests
                     if (SessionId is not null && SessionId != Running)
                         return (3, $"The session running here is '{Running}', not '{SessionId}'. It is still running.");
 
-                    var parameters = Starts.LastOrDefault(start => start["sessionId"] == Running) ?? [];
+                    var parameters = new Dictionary<String, String?>(Starts.LastOrDefault(start => start["sessionId"] == Running) ?? []);
+
+                    // The tariffs of all periods, in order.
+                    if (parameters.GetValueOrDefault("tariffText") is String tariff)
+                        parameters["tariffText"] = String.Join("|", Changes.Select(change => change.TariffText).Where(text => text is not null).Prepend(tariff));
 
                     Current  = Running;
                     Running  = null;
-                    Document = Signed(parameters, RunningSince, DateTimeOffset.UtcNow, Counter, Counter + PerSession, Tampers);
+                    Waiting  = null;
+                    Document = Signed(parameters, RunningSince, DateTimeOffset.UtcNow, Counter, Counter + PerSession, Tampers, Changes.Select(change => (change.At, change.Value)));
                     Counter += PerSession;
+
+                    return (0, "");
+
+                }
+
+                if (Command == MeterSessionModel.TariffChange && KnowsTariffChanges)
+                {
+
+                    if (Running is null)
+                        return (2, "No charging session is running here, so there is nothing to take a reading at a change of the tariff into.");
+
+                    if (SessionId is not null && SessionId != Running)
+                        return (3, $"The session running here is '{Running}', not '{SessionId}'.");
+
+                    var when = At == 0 ? (DateTimeOffset?) null : DateTimeOffset.FromUnixTimeSeconds(At);
+
+                    TariffChangeCommands.Add((when, TariffText));
+
+                    if (when is DateTimeOffset later && later > DateTimeOffset.UtcNow)
+                        Waiting = (later, TariffText);
+
+                    else
+                        Changes.Add((DateTimeOffset.UtcNow, Counter + PerChange * (Changes.Count + 1), TariffText));
 
                     return (0, "");
 
@@ -387,7 +489,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                                     DateTimeOffset                        Ended,
                                     Decimal                               From,
                                     Decimal                               To,
-                                    Boolean                               Tampered = false)
+                                    Boolean                               Tampered = false,
+                                    IEnumerable<(DateTimeOffset At, Decimal Value)>?  Changes = null)
         {
 
             var payload = new JObject(
@@ -421,8 +524,9 @@ namespace cloud.charging.open.ChargingStation.Tests
             }
 
             payload["RD"] = new JArray(
-                                Reading(Began, "B", From),
-                                Reading(Ended, "E", To)
+                                (Changes ?? []).Select(change => Reading(change.At, "T", change.Value)).
+                                    Prepend(Reading(Began, "B", From)).
+                                    Append (Reading(Ended, "E", To))
                             );
 
             var text = payload.ToString(Formatting.None);

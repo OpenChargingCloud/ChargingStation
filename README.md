@@ -1542,6 +1542,8 @@ write with:
   `ISO14443`, the contract as `EMAID` for Plug and Charge, nobody for a
   payment at the screen - the EVSE id (`CI`) and the tariff (`TT`) of its
   entry;
+* where the price of energy changes while it runs: to take a reading there
+  (command `3`, OCMF `TX` `"T"`) - see [below](#where-the-price-changes);
 * when it ends: to end that session. The meter answers with one OCMF document,
   signed, and the key it is signed with.
 
@@ -1558,6 +1560,32 @@ session - is kept as **not signed**, with why. A session the meter still
 measures when the next begins - the station was restarted in the middle of one,
 or could not end it - is ended first, and its document kept with the session it
 belongs to where the station still knows it.
+
+### Where the price changes
+
+A CSMS never works out how much energy flowed before and after a change of the
+price: it bills what the meter signed, and where the meter signed nothing at
+the change, the energy across it at the lower price, with a billing error. So
+the station has the meter take a reading there.
+
+The tariff of a session is the default tariff of its EVSE when it began
+(`SetDefaultTariff`), kept for the whole of it. From its prices of energy and
+their conditions of the clock - the date, the day of the week, the time of day,
+in the station's local time - and of the duration since the start, the station
+works out the next moment the price of energy changes, to the second. A change
+that hangs on the energy so far needs no reading: the CSMS cuts the energy
+itself.
+
+Ahead of that moment the meter is told it (`at`, UTC seconds); it takes the
+reading by its own clock then. Three seconds after, the station reads it back
+and tells the owner of the transaction - a TransactionEvent `Updated` with the
+trigger reason `TariffChanged` and that reading, context `Other`, in OCPP 2.1; a
+MeterValues in OCPP 1.6 - and tells the meter the next change. The readings are
+signed at the end, inside the one document of the session: `B`, each `T`, `E`.
+
+A meter whose session model is of before these readings (its length 11150 and
+not 11162), or one with no room left in the document, is said in the log, and
+the owner is told of the change all the same, with the station's own reading.
 
 ## The display
 
