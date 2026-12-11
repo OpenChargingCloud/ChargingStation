@@ -13,6 +13,8 @@ import { nodeAPI,
          type ServerJudgement,
          type ServerPins }  from '@node/api/client';
 import { connectionsAPI }  from '@ocpp/api/connections';
+// What every kind of node's meters are; a station names each by its EVSE.
+import type { MeterEndpoint, MeterIdentity, MeterPurpose, MeterState, ModbusAnswer, ModbusQueryAnswer } from '@node/meters';
 
 
 // What every node answers - the log, name resolution, the time, the store,
@@ -113,74 +115,16 @@ export interface EVSE {
     evseId:             string | null;
 }
 
-/** Where a SunSpec meter is read: a host, Modbus/TLS's port 802 and unit 1 by default. */
-export interface MeterEndpoint {
-    host:  string;
-    port:  number;
-    unit:  number;
-}
-
-/** Three values of one quantity: one for each phase, and the one for them all. */
-export interface PhaseValues {
-    all:  number | null;
-    L1:   number | null;
-    L2:   number | null;
-    L3:   number | null;
-}
-
-/** What a SunSpec meter said when it was last read. */
-export interface MeterReading {
-    at:            string;
-    manufacturer:  string;
-    model:         string;
-    version:       string;
-    serialNumber:  string;
-    /** The SunSpec meter model it was read by: 201 to 204, 211 to 214. */
-    sunSpecModel?: number;
-    power_W:       PhaseValues;
-    current_A:     PhaseValues;
-    voltage_V:     PhaseValues;
-    frequency_Hz:  number | null;
-    imported_Wh:   number | null;
-    exported_Wh:   number | null;
-}
-
-/** A TLS identity of the store, with the SunSpec role in its certificate, as a meter is shown it. */
-export interface MeterIdentity {
-    id:        string;
-    label:     string;
-    role:      string;
-    subject:   string;
-    notAfter?: string;
-    usable?:   boolean;
-}
+export type { MeterCertificate, MeterEndpoint, MeterIdentity, MeterPurpose, MeterReading, MeterState, ModbusAnswer, ModbusQueryAnswer, PhaseValues } from '@node/meters';
 
 /**
  * How the meter of one EVSE that is to be read stands: whether it is, over
  * what, and what it measures - as GET /status/meters and each "meters" event
  * say it.
  */
-export interface MeterStatus {
+export interface MeterStatus extends MeterState {
     evse:         number;
     label:        string;
-    endpoint:     MeterEndpoint;
-    /**
-     * "reading", or what is in the way: "connecting", "noIdentity", "untrusted", "refused", "unreachable", "notSunSpec", "failed" - or "notStarted" before the station is.
-     * "unreachable" also where its last reading is older than its reading timeout: then that reading no longer counts.
-     */
-    state:        string;
-    since?:       string;
-    error?:       string | null;
-    connection?:  {
-        protocol:     string;
-        cipherSuite:  string;
-        meter:        CertificateSummary | null;
-        identity:     MeterIdentity;
-        judged:       string | null;
-        /** How the meter describes itself: where its registers begin, the models it has, and the one it is read by. */
-        sunSpec?:     { base: number; models: { id: number; address: number; length: number }[]; meter: number };
-    } | null;
-    reading?:     MeterReading | null;
     /** Where the latest session at its EVSE stands with it, where it signs sessions. */
     signed?:      { id: string; state: SignedSessionState; verification: string | null } | null;
 }
@@ -247,12 +191,6 @@ export interface MeterLink {
     judgement:   ServerJudgement | null;
     known:       KnownServer | null;
 }
-
-/**
- * What a meter is read for: the grid connection - summed with the other meters
- * said so -, what a plant on the site generates, or anything else.
- */
-export type MeterPurpose = 'gridConnection' | 'generation' | 'other';
 
 /** The meters page's: each EVSE's meter, and the identities a meter can be shown. */
 /**
@@ -433,58 +371,6 @@ export interface ModbusQueryAsk extends ModbusAsk {
     unit?:           number;
     /** Seconds, for opening the connection and for the exchange, each: 1 to 60. */
     timeout?:        number;
-}
-
-/** What came of a QueryModbus, with the names OCPP 1.6 gives them. */
-export interface ModbusQueryAnswer {
-    status:          'Accepted' | 'Rejected';
-    /** Where nothing was sent: UnknownEVSE, NoMeter, UnsupportedFunction, InvalidRequest, UnknownIdentity, IdentityDisabled, NoIdentity, NotApplicable, NotConnected, WriteRoleRequired or Busy. */
-    reasonCode?:     string;
-    evse?:           number;
-    unit?:           number;
-    function?:       number;
-    address?:        number;
-    count?:          number;
-    /** mbaps, ws, wss or ssh. */
-    transport?:      string;
-    url?:            string;
-    /** Existing or New. */
-    connection?:     string;
-    /** Answered, Exception, Untrusted, Refused, Unreachable, TimedOut or Failed. */
-    outcome?:        string;
-    registers?:      number[];
-    exceptionCode?:  number;
-    exception?:      string;
-    requestPDU?:     string;
-    responsePDU?:    string;
-    signedInAs?:     { credentials: string; method: string; login?: string; identity?: string; role?: string; fingerprint?: string; notAfter?: string };
-    meter?:          { accepted: boolean; status: string; certificateFingerprint?: string; rootFingerprint?: string; hostKeyFingerprint?: string; tlsVersion?: string; cipherSuite?: string };
-    /** Milliseconds. */
-    runtime?:        number;
-    error?:          string;
-}
-
-/** What came back, down to the bytes. */
-export interface ModbusAnswer {
-    at:          string;
-    endpoint:    MeterEndpoint;
-    function:    number;
-    name:        string;
-    operation:   'read' | 'write';
-    address:     number;
-    count:       number;
-    /** The PDU sent, in hexadecimal. */
-    request:     string;
-    /** "answered", "exception", or what was in the way: "noIdentity", "untrusted", "refused", "failed". */
-    outcome:     string;
-    identity?:   MeterIdentity;
-    tls?:        { protocol: string; cipherSuite: string; meter: CertificateSummary | null; judged: string | null };
-    /** The PDU that came back, in hexadecimal. */
-    response?:   string;
-    exception?:  { code: number; name: string };
-    registers?:  { address: number; value: number }[];
-    error?:      string;
-    ms?:         number;
 }
 
 /** Whether an EVSE is free, charging, held or out of service. */

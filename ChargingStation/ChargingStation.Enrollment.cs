@@ -1131,14 +1131,7 @@ namespace cloud.charging.open.ChargingStation
 
                 var evse = (Byte) number;
 
-                if (!TrySetMeterVariables(evse, values, out var changed, out _, out _, out var error) || changed is null)
-                {
-                    Log.Warning($"The meter of EVSE {evse} could not take the identity '{IdentityId}' enrolled by EnrollCertificate {Pending.RequestId}: {error}",
-                                "ocpp", "certificates", "modbus", "security");
-                    continue;
-                }
-
-                var (success, notTaken, _) = await UpdateMeterConfiguration(changed.ToCompleteJSON(), CancellationToken.None, origin);
+                var (success, notTaken) = await SetMeterVariablesAsync(MeterIdOf(evse), values, origin, CancellationToken.None);
 
                 if (success)
                     Log.Notice($"The meter of EVSE {evse} {(use == "both" ? "reads and writes" : use + "s")} as '{IdentityId}', enrolled by EnrollCertificate {Pending.RequestId}.",

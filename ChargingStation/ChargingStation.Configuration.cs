@@ -272,13 +272,7 @@ namespace cloud.charging.open.ChargingStation
                    new JProperty("meters",      new JArray(EVSEs.Select(evse => MeterConfigurationJSON(evse)))),
                    new JProperty("identities",  MeterIdentitiesJSON()),
                    new JProperty("usage",       MeterCertificateUsage),
-                   new JProperty("defaults",    new JObject(
-                                                    new JProperty("port",            MeterEndpoint.DefaultPort.ToUInt16()),
-                                                    new JProperty("unit",            MeterEndpoint.DefaultUnit),
-                                                    // How long a reading counts where a meter does not say:
-                                                    // three read intervals and a timeout, as MeterReader.StaleAfter.
-                                                    new JProperty("readingTimeout",  (Int32) Math.Ceiling((3 * MeterReadInterval + EVSEMeter.DefaultTimeout).TotalSeconds))
-                                                )),
+                   new JProperty("defaults",    MeterDefaultsJSON()),
                    new JProperty("running",     started),
                    new JProperty("file",        ConfigFile.Path)
                );
@@ -294,60 +288,17 @@ namespace cloud.charging.open.ChargingStation
         private JObject MeterConfigurationJSON(EVSEConfig EVSE)
         {
 
-            var meter      = metersFile.MeterOf(EVSE.Id);
-            var server     = meter?.Endpoint.Server;
-            var judgement  = server is null ? null : LastJudgementOf(MeterCertificateUsage, server);
+            var meter  = metersFile.MeterOf(EVSE.Id);
+            var json   = MeterEntryJSON(meter?.Settings);
 
-            JObject? judged = null;
+            json.AddFirst(new JProperty("label",  EVSE.PhysicalReference ?? EVSE.Id.ToString()));
+            json.AddFirst(new JProperty("evse",   EVSE.Id));
 
-            if (judgement is not null)
-            {
-                judged = judgement.ToJSON();
-                judged["steps"] = new JArray(judgement.Steps.Select(step => new JObject(
-                                                 new JProperty("level",  step.Level),
-                                                 new JProperty("text",   step.Text)
-                                             )));
-            }
+            // What its sessions are signed with, by a meter that signs them.
+            json["tariffText"]  = meter?.TariffText;
+            json["evseId"]      = meter?.EVSEId;
 
-            return new JObject(
-
-                       new JProperty("evse",        EVSE.Id),
-                       new JProperty("label",       EVSE.PhysicalReference ?? EVSE.Id.ToString()),
-                       new JProperty("read",        meter is not null),
-
-                       new JProperty("host",        meter?.Endpoint.Host),
-                       new JProperty("port",        meter?.Endpoint.Port.ToUInt16()),
-                       new JProperty("unit",        meter?.Endpoint.Unit),
-                       new JProperty("server",      server),
-
-                       new JProperty("identities",  new JObject(
-                                                        new JProperty("read",   meter?.ReadIdentity),
-                                                        new JProperty("write",  meter?.WriteIdentity)
-                                                    )),
-
-                       // What its sessions are signed with, by a meter that
-                       // signs them.
-                       new JProperty("tariffText",  meter?.TariffText),
-                       new JProperty("evseId",      meter?.EVSEId),
-
-                       // What it is read for, and how long its last reading
-                       // counts without a new one - null for the station's own.
-                       new JProperty("purpose",         (meter?.Purpose ?? MeterPurpose.Other).AsText()),
-                       new JProperty("readingTimeout",  meter?.ReadingTimeout is TimeSpan readingTimeout
-                                                            ? (Int32) readingTimeout.TotalSeconds
-                                                            : null),
-
-                       new JProperty("heldTo",      meter?.Pins is { SaysAnything: true } pins ? pins.ToJSON() : null),
-                       new JProperty("judgement",   judged),
-                       new JProperty("known",       server is not null && KnownServers.Get(MeterCertificateUsage, server) is KnownServer known
-                                                        ? new JObject(
-                                                              new JProperty("certificate",  known.Certificate),
-                                                              new JProperty("root",         known.Root),
-                                                              new JProperty("since",        known.Since.ToString("o"))
-                                                          )
-                                                        : null)
-
-                   );
+            return json;
 
         }
 
@@ -391,37 +342,8 @@ namespace cloud.charging.open.ChargingStation
             if (!MeterConfiguration.TryParse(JSON, path, out var sent, out error))
                 return (false, error, false);
 
-            ServerPins? shown    = null;
-            var         hasShown = false;
-
-            if (JSON[ServerPins.AsShownKey] is JToken shownToken && shownToken.Type != JTokenType.Null)
-            {
-
-                if (shownToken is not JObject shownJSON)
-                    return (false, $"'{path}.{ServerPins.AsShownKey}' must be an object: what the page showed the meter held to.", false);
-
-                if (!ServerPins.TryParse(shownJSON, $"{path}.{ServerPins.AsShownKey}", out shown, out error))
-                    return (false, error, false);
-
-                hasShown = true;
-
-            }
-
-            foreach (var (what, id) in new[] { ("read", sent?.ReadIdentity), ("write", sent?.WriteIdentity) })
-            {
-
-                if (id is null)
-                    continue;
-
-                if (Certificates.Get(id) is not CertificateEntry entry || entry.Kind != CertificateKind.TLSIdentity)
-                    return (false, $"'{id}' is no TLS identity of the certificate store, so it cannot be shown to the meter to {what}.", false);
-
-                if (!TryLoadMeterIdentity(entry, out var identity))
-                    return (false, $"The TLS identity '{entry.Label}' carries no SunSpec role a meter knows, or has no private key, so a meter would not let it {what}.", false);
-
-                identity.Dispose();
-
-            }
+            if (!TryCheckMeterEntry(JSON, path, sent?.Settings, out var shown, out var hasShown, out error))
+                return (false, error, false);
 
             await reconfigureLock.WaitAsync(CancellationToken);
 
@@ -437,26 +359,18 @@ namespace cloud.charging.open.ChargingStation
                     !MetersConfiguration.TryParse(section, out inTheFile, out error))
                     return (false, error, true);
 
-                var changed = sent;
+                var before  = inTheFile.MeterOf(evse);
 
-                // What the meter is read for and how long a reading counts are
-                // kept where the entry saved does not say them: a client that
-                // knows neither does not take away what a CSMS set.
-                if (changed is not null && inTheFile.MeterOf(evse) is MeterConfiguration before)
-                    changed = changed with {
-                                  Purpose         = JSON.ContainsKey("purpose")        ? changed.Purpose        : before.Purpose,
-                                  ReadingTimeout  = JSON.ContainsKey("readingTimeout") ? changed.ReadingTimeout : before.ReadingTimeout
-                              };
+                if (!TryMeterSettingsAfterASave(JSON, path, sent?.Settings, before?.Settings, hasShown, shown, out var settings, out error))
+                    return (false, error, false);
 
-                if (changed is not null && hasShown)
-                {
-
-                    if (!ServerPins.TryAfterAPageSaved(inTheFile.MeterOf(evse)?.Pins, shown, sent.Pins, path, out var pins, out error))
-                        return (false, error, false);
-
-                    changed = changed with { Pins = pins };
-
-                }
+                var changed = sent is null || settings is null
+                                  ? null
+                                  : sent with {
+                                        Pins            = settings.Pins,
+                                        Purpose         = settings.Purpose,
+                                        ReadingTimeout  = settings.ReadingTimeout
+                                    };
 
                 var file = inTheFile.With(evse, changed);
 
@@ -466,12 +380,10 @@ namespace cloud.charging.open.ChargingStation
                 // What the meter saved is held to now is the change of whoever
                 // saved it; what another one is held to now was changed by hand
                 // in the file, which this save takes over - see
-                // ChargingStation.MeterPinChanges.cs.
-                lock (heldLock)
-                {
-                    metersFile = file;
-                    TellWhatTheMetersAreHeldTo(changedEVSE => changedEVSE == evse ? Origin : protocols.WWCP.Node.ChangeOrigin.File);
-                }
+                // WWCPNode.MeterPinChanges.cs in WWCP_Node.
+                var savedMeter = MeterIdOf(evse);
+                MetersConfigured(() => metersFile = file,
+                                 changedMeter => changedMeter == savedMeter ? Origin : protocols.WWCP.Node.ChangeOrigin.File);
 
                 Log.Notice(changed is null
                                ? $"{V2GLabelOf(evse)}: its meter is read nowhere now."
@@ -2031,8 +1943,9 @@ namespace cloud.charging.open.ChargingStation
             // Where the meter of each EVSE is read, and as whom, is in the
             // Device Model as ModbusTLSClientController, and in the keys
             // "meters.<n>.*" of OCPP 1.6 - see
-            // ChargingStation.MeterComponents.cs.
-            AttachTheMeterComponents(chargePoint, chargingStation);
+            // OCPPServingNode.MeterComponents.cs in WWCP_OCPP_Node.
+            chargePoint.AddConfigurationKeySource(MeterKeys16());
+            AttachTheMeterComponents(chargingStation);
 
             // What the owner of a transaction is told of the meter while it
             // runs: MeterValueSampleInterval and MeterValuesSampledData of

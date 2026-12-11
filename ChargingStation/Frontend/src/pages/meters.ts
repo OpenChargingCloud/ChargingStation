@@ -1,4 +1,5 @@
-import { api, type MeterIdentity, type MeterLink, type MeterPurpose, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type ModbusQueryAnswer, type ModbusQueryAsk, type SignedSession, ApiError } from '../api/client';
+import { api, type MeterLink, type MeterPurpose, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type ModbusQueryAnswer, type ModbusQueryAsk, type SignedSession, ApiError } from '../api/client';
+import { answerView, asked, identityText, maxReadingTimeout, missing, numberOrNull, readingRows, registerValues, staleSince } from '@node/meters';
 import { auth } from '../auth';
 import { toURL } from '@node/basePath';
 import { must } from '@node/html';
@@ -11,6 +12,9 @@ import { rememberTab, tabFromURL, tabsView, type Tab } from '@node/tabs';
 import { errorMessage, field, formatTimestamp, numberField, numberFrom, whileSaving } from '@node/ui';
 import { anyFormTypedSinceDrawn, unsaved } from '@node/unsaved';
 import { html, nothing, render, repeat, type TemplateResult } from '@node/view';
+
+// What every node's Meters page shows alike, where the station's tests ask for it.
+export { queryAnswerView, readingRows, registerValues } from '@node/meters';
 
 /**
  * How the meter of each EVSE is read - one tab for each: where, whom it is
@@ -870,232 +874,12 @@ export const metersPage: Page = {
 };
 
 
-/**
- * A request asked: what is in its fields is what they say from now on, so
- * that a page that was only asked something does not hold its leaving up.
- */
-function asked(Form: HTMLFormElement): void {
-
-    for (const input of Form.querySelectorAll<HTMLInputElement>('input'))
-        input.defaultValue = input.value;
-
-    for (const option of Form.querySelectorAll<HTMLOptionElement>('option'))
-        option.defaultSelected = option.selected;
-
-}
-
-
 /** What a meter can be read for, as the page offers it. */
 const purposes: [ MeterPurpose, string ][] = [
     [ 'other',           'its EVSE alone, or anything else' ],
     [ 'gridConnection',  'the grid connection of the site' ],
     [ 'generation',      'a plant that generates' ]
 ];
-
-/** The longest a reading counts, in seconds - MeterSettings.MaxReadingTimeout. */
-const maxReadingTimeout = 3600;
-
-
-/**
- * Whether a meter is unreachable only because its last reading no longer
- * counts: then it went so after that reading, not at the "since" of the
- * reading it is in, which was before.
- */
-function staleSince(State: MeterStatus): boolean {
-    return State.state === 'unreachable' && !!State.reading && !!State.since &&
-           Date.parse(State.since) <= Date.parse(State.reading.at);
-}
-
-
-/**
- * What a meter read last: when, its power and its energy, imported and
- * exported - as long as that reading counts. One that no longer does says
- * only when it was read.
- */
-export function readingRows(State: MeterStatus): TemplateResult | typeof nothing {
-
-    const reading = State.reading;
-
-    if (!reading)
-        return nothing;
-
-    if (State.state !== 'reading')
-        return html`<div class="kv"><span class="k">Last read</span><span class="v meter-stale">${formatTimestamp(reading.at)} - no longer counts, so nothing is said of what it measures</span></div>`;
-
-    const power = reading.power_W.all;
-
-    return html`
-        <div class="kv"><span class="k">Read at</span><span class="v meter-read-at">${formatTimestamp(reading.at)}</span></div>
-        <div class="kv"><span class="k">Power</span><span class="v meter-power">${power === null ? '-' : `${watts(Math.max(power, 0))} imported, ${watts(Math.max(-power, 0))} exported`}</span></div>
-        <div class="kv"><span class="k">Energy</span><span class="v meter-energy">${kWh(reading.imported_Wh)} imported, ${kWh(reading.exported_Wh)} exported</span></div>
-    `;
-
-}
-
-
-/** Watts as the page says them: whole, or to a tenth. */
-function watts(Value: number): string {
-    return `${Number.isInteger(Value) ? Value : Value.toFixed(1)} W`;
-}
-
-
-/** Watt-hours as kilowatt-hours to the watt-hour; "-" where the meter says none. */
-function kWh(Wh: number | null): string {
-    return Wh === null ? '-' : `${(Wh / 1000).toFixed(3)} kWh`;
-}
-
-
-/** What came back from one request, down to the bytes. */
-function answerView(Answer: ModbusAnswer | ModbusQueryAnswer | string, Identities: MeterIdentity[] = []): TemplateResult {
-
-    if (typeof Answer === 'string')
-        return html`<p class="form-error modbus-error">${Answer}</p>`;
-
-    if ('status' in Answer)
-        return queryAnswerView(Answer, Identities);
-
-    const tone = Answer.outcome === 'answered' ? 'ok' : Answer.outcome === 'exception' ? 'warn' : 'bad';
-
-    return html`
-        <div class="modbus-answer">
-
-            <h3>${Answer.name} <span class="chip ${tone}">${outcomeText(Answer)}</span></h3>
-
-            <div class="kv-list">
-                ${Answer.identity ? html`<div class="kv"><span class="k">As</span><span class="v">${identityText(Answer.identity)}</span></div>` : nothing}
-                ${Answer.tls ? html`<div class="kv"><span class="k">Security</span><span class="v">${Answer.tls.protocol}, <code>${Answer.tls.cipherSuite}</code></span></div>` : nothing}
-                <div class="kv"><span class="k">Sent</span><span class="v"><code>${spaced(Answer.request)}</code></span></div>
-                ${Answer.response ? html`<div class="kv"><span class="k">Answered</span><span class="v"><code>${spaced(Answer.response)}</code></span></div>` : nothing}
-                ${Answer.ms !== undefined ? html`<div class="kv"><span class="k">Took</span><span class="v">${Answer.ms} ms</span></div>` : nothing}
-            </div>
-
-            ${Answer.error ? html`<p class="form-error">${Answer.error}</p>` : nothing}
-
-            ${Answer.registers && Answer.registers.length > 0
-                  ? html`
-                      <div class="table-scroll">
-                          <table class="records modbus-registers">
-                              <thead><tr><th>Address</th><th>Value</th><th>Hex</th><th>Signed</th><th>Text</th></tr></thead>
-                              <tbody>
-                                  ${Answer.registers.map(register => html`
-                                      <tr>
-                                          <td>${register.address}</td>
-                                          <td>${register.value}</td>
-                                          <td><code>0x${register.value.toString(16).toUpperCase().padStart(4, '0')}</code></td>
-                                          <td>${register.value >= 0x8000 ? register.value - 0x10000 : register.value}</td>
-                                          <td><code>${textOf(register.value)}</code></td>
-                                      </tr>
-                                  `)}
-                              </tbody>
-                          </table>
-                      </div>
-                    `
-                  : nothing}
-
-        </div>
-    `;
-
-}
-
-
-/**
- * Whom the station showed the meter, in words: how it signed in, as which
- * identity of the store by its label where the store still has it, with
- * which role or login.
- */
-function signedInText(Client: NonNullable<ModbusQueryAnswer['signedInAs']>, Identities: MeterIdentity[]): string {
-
-    const how      = { Configured: 'As configured', Named: 'As named', Ephemeral: 'Ephemeral', None: 'With nothing' }[Client.credentials] ?? Client.credentials;
-    const known    = Client.identity ? Identities.find(identity => identity.id === Client.identity) : undefined;
-    const method   = { Certificate: 'a certificate', Password: 'a password', TOTP: 'a one-time password', SSHKey: 'an SSH key', None: '' }[Client.method] ?? Client.method;
-    const parts    = [ how ];
-
-    if (known)                 parts.push(known.label);
-    else if (Client.identity)  parts.push(Client.identity);
-    if (Client.login)          parts.push(`login '${Client.login}'`);
-    if (method)                parts.push(method);
-
-    return parts.join(', ') + (Client.role ? ` (${Client.role})` : '');
-
-}
-
-
-/** The names of the four functions a Modbus client sends. */
-const functionNames: Record<number, string> = {
-    3:   'Read Holding Registers',
-    4:   'Read Input Registers',
-    6:   'Write Single Register',
-    16:  'Write Multiple Registers'
-};
-
-
-/** What came of a QueryModbus: what the meter said, whom the station showed it and what it made of it - or why nothing was sent. */
-export function queryAnswerView(Answer: ModbusQueryAnswer, Identities: MeterIdentity[] = []): TemplateResult {
-
-    if (Answer.status === 'Rejected')
-        return html`
-            <div class="modbus-answer">
-                <h3>Nothing sent <span class="chip bad">${Answer.reasonCode ?? 'Rejected'}</span></h3>
-                ${Answer.error ? html`<p class="form-error">${Answer.error}</p>` : nothing}
-            </div>
-        `;
-
-    const tone      = Answer.outcome === 'Answered' ? 'ok' : Answer.outcome === 'Exception' ? 'warn' : 'bad';
-    const client    = Answer.signedInAs;
-    const meter     = Answer.meter;
-    const address   = Answer.address ?? 0;
-
-    return html`
-        <div class="modbus-answer">
-
-            <h3>${functionNames[Answer.function ?? 0] ?? `Function ${Answer.function}`}
-                <span class="chip ${tone}">${Answer.outcome === 'Exception' ? `refused: ${Answer.exception ?? 'exception'} (${Answer.exceptionCode ?? '?'})` : Answer.outcome}</span></h3>
-
-            <div class="kv-list">
-                ${client
-                      ? html`<div class="kv"><span class="k">Signed in</span><span class="v">${signedInText(client, Identities)}</span></div>
-                             ${client.fingerprint ? html`<div class="kv"><span class="k">${client.method === 'SSHKey' ? "Station's key" : "Station's certificate"}</span><span class="v"><code>${client.fingerprint}</code></span></div>` : nothing}`
-                      : nothing}
-                ${meter
-                      ? html`<div class="kv"><span class="k">The meter</span><span class="v">${meter.accepted ? meter.status : `${meter.status} - not believed`}</span></div>
-                             ${meter.tlsVersion ? html`<div class="kv"><span class="k">Security</span><span class="v">${meter.tlsVersion}, <code>${meter.cipherSuite ?? ''}</code></span></div>` : nothing}
-                             ${meter.certificateFingerprint ? html`<div class="kv"><span class="k">Meter's certificate</span><span class="v"><code>${meter.certificateFingerprint}</code></span></div>` : nothing}
-                             ${meter.hostKeyFingerprint ? html`<div class="kv"><span class="k">Meter's host key</span><span class="v"><code>${meter.hostKeyFingerprint}</code></span></div>` : nothing}`
-                      : nothing}
-                ${Answer.url ? html`<div class="kv"><span class="k">Over</span><span class="v"><code>${Answer.url}</code>, ${(Answer.connection ?? '').toLowerCase()} connection</span></div>` : nothing}
-                ${Answer.requestPDU ? html`<div class="kv"><span class="k">Sent</span><span class="v"><code>${spaced(Answer.requestPDU)}</code></span></div>` : nothing}
-                ${Answer.responsePDU ? html`<div class="kv"><span class="k">Answered</span><span class="v"><code>${spaced(Answer.responsePDU)}</code></span></div>` : nothing}
-                ${Answer.runtime !== undefined ? html`<div class="kv"><span class="k">Took</span><span class="v">${Answer.runtime} ms</span></div>` : nothing}
-            </div>
-
-            ${Answer.error ? html`<p class="form-error">${Answer.error}</p>` : nothing}
-
-            ${Answer.registers && Answer.registers.length > 0
-                  ? html`
-                      <div class="table-scroll">
-                          <table class="records modbus-registers">
-                              <thead><tr><th>Address</th><th>Value</th><th>Hex</th><th>Signed</th><th>Text</th></tr></thead>
-                              <tbody>
-                                  ${Answer.registers.map((value, index) => html`
-                                      <tr>
-                                          <td>${address + index}</td>
-                                          <td>${value}</td>
-                                          <td><code>0x${value.toString(16).toUpperCase().padStart(4, '0')}</code></td>
-                                          <td>${value >= 0x8000 ? value - 0x10000 : value}</td>
-                                          <td><code>${textOf(value)}</code></td>
-                                      </tr>
-                                  `)}
-                              </tbody>
-                          </table>
-                      </div>
-                    `
-                  : nothing}
-
-        </div>
-    `;
-
-}
-
 
 /** Where a signed session stands, as a chip: signed and verified, signed and not, or not signed. */
 function signedChip(Session: SignedSession): TemplateResult {
@@ -1121,88 +905,6 @@ function download(Session: SignedSession): void {
 
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-}
-
-
-/** What an answer came to, in words. */
-function outcomeText(Answer: ModbusAnswer): string {
-    switch (Answer.outcome) {
-        case 'answered':    return Answer.operation === 'write' ? 'written' : 'answered';
-        case 'exception':   return `refused: ${Answer.exception?.name ?? 'exception'} (${Answer.exception?.code ?? '?'})`;
-        case 'noIdentity':  return 'nobody to ask as';
-        case 'untrusted':   return 'not believed';
-        case 'refused':     return 'handshake refused';
-        default:            return Answer.outcome;
-    }
-}
-
-
-/**
- * The register values typed into a write - separated by commas or blanks,
- * each a decimal number or a hexadecimal one after 0x - or why they are not.
- */
-export function registerValues(Text: string): number[] | string {
-
-    const words = Text.split(/[\s,;]+/).filter(word => word.length > 0);
-
-    if (words.length === 0)
-        return 'Say what is written: a value, or several separated by commas.';
-
-    const values: number[] = [];
-
-    for (const word of words) {
-
-        const value = /^0x[0-9a-f]+$/i.test(word)
-                          ? parseInt(word.slice(2), 16)
-                          : /^\d+$/.test(word)
-                                ? Number(word)
-                                : NaN;
-
-        if (Number.isNaN(value) || value > 0xFFFF)
-            return `'${word}' is no register value: a whole number from 0 to 65535, or 0x0000 to 0xFFFF.`;
-
-        values.push(value);
-
-    }
-
-    if (values.length > 123)
-        return 'One write carries at most 123 registers.';
-
-    return values;
-
-}
-
-
-/** An identity as a sentence names it: its label and the role in it. */
-function identityText(Identity: MeterIdentity): string {
-    return `${Identity.label} (${Identity.role})`;
-}
-
-
-/** An option for an identity the meter is configured with and the store no longer offers. */
-function missing(Id: string | null, Identities: MeterIdentity[]): TemplateResult | typeof nothing {
-    return Id !== null && !Identities.some(identity => identity.id === Id)
-               ? html`<option value="${Id}" selected>${Id} - not in the store</option>`
-               : nothing;
-}
-
-
-/** The two characters a register holds, where they are printable. */
-function textOf(Value: number): string {
-    const printable = (code: number) => code >= 0x20 && code < 0x7F ? String.fromCharCode(code) : '.';
-    return printable(Value >> 8) + printable(Value & 0xFF);
-}
-
-
-/** Hexadecimal in pairs: "039C400002" as "03 9C 40 00 02". */
-function spaced(Hex: string): string {
-    return Hex.match(/.{1,2}/g)?.join(' ') ?? Hex;
-}
-
-
-/** A number not typed is none: the station takes its default. */
-function numberOrNull(Value: number): number | null {
-    return Number.isNaN(Value) ? null : Value;
 }
 
 

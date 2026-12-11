@@ -17,19 +17,15 @@
 
 #region Usings
 
-using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
 
-using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
-using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.Meters;
@@ -52,21 +48,11 @@ namespace cloud.charging.open.ChargingStation
     /// whom this station is to it to read and to write.
     /// </para>
     /// <para>
-    /// Whom the station is to a meter is a TLS identity of its certificate store
-    /// whose certificate carries a SunSpec role: a meter decides what a peer may
-    /// do by that role, so a station reads with one and writes with another.
-    /// The one to read with, where none is configured, is the identity with the
-    /// least role that may read - ReadOnlySunSpec, where there is one; the one
-    /// to write with is never guessed.
-    /// </para>
-    /// <para>
-    /// Whom the station believes a meter to be is judged as every server the
-    /// node connects to is judged: issued for the host it is reached at, and
-    /// chained to a root this machine trusts or a TLS root of the store for
-    /// "meter" - see <see cref="MeterCertificateUsage"/>; and, where its entry
-    /// says so, held to a certificate or a root, or learning one the first time
-    /// it is believed. What is news about it is written into the metrological
-    /// log as well: the meter of an EVSE is what a charge is billed by.
+    /// The meters are read as every node reads its meters, by their ids (see
+    /// WWCPNode.NodeMeters.cs in WWCP_Node): the meter of an EVSE is the meter
+    /// whose id is the EVSE's number, "1", "2" and so on (white paper "Secure
+    /// Modbus", section 9.7.3). What is the station's is the EVSE a meter is
+    /// of, what it signs a session with, and that its reader signs sessions.
     /// </para>
     /// </remarks>
     public partial class ChargingStation
@@ -74,26 +60,7 @@ namespace cloud.charging.open.ChargingStation
 
         #region Data
 
-        /// <summary>
-        /// What a TLS root of this station's store may be told it is for, where
-        /// it vouches for its meters and nothing else - read over Modbus/TLS,
-        /// or over a connection of the type EnergyMeter over wss://, which the
-        /// node judges for the same (see WWCPNode.CertificateUsageOf).
-        /// </summary>
-        public const String  MeterCertificateUsage  = CertificateUsages.Meter;
-
-        /// <summary>
-        /// How long a lesson of trust on first use waits for a reconfiguration
-        /// somebody else is in the middle of, before it is left to the next
-        /// connection.
-        /// </summary>
-        private static readonly TimeSpan  MeterLearningWait = TimeSpan.FromSeconds(5);
-
-        private readonly ConcurrentDictionary<Byte, EVSEMeter>           meters        = [];
-        private readonly ConcurrentDictionary<Byte, MeterConfiguration>  readAs        = [];
-        private readonly SemaphoreSlim                          meterChanges  = new (1, 1);
-        private          MetersConfiguration                    metersFile    = MetersConfiguration.Empty;
-        private          String?                                lastMeters;
+        private MetersConfiguration  metersFile  = MetersConfiguration.Empty;
 
         #endregion
 
@@ -103,7 +70,9 @@ namespace cloud.charging.open.ChargingStation
         /// The meter of each EVSE that has one read, by the EVSE's id.
         /// </summary>
         public IReadOnlyDictionary<Byte, EVSEMeter> Meters
-            => meters;
+
+            => MeterReaders.Values.OfType<EVSEMeter>().
+                                   ToDictionary(meter => meter.EVSE);
 
         /// <summary>
         /// How each EVSE's meter is configured to be read.
@@ -111,46 +80,17 @@ namespace cloud.charging.open.ChargingStation
         public MetersConfiguration MetersFile
             => metersFile;
 
-        /// <summary>
-        /// How often a meter that is connected is read; for a test that cannot
-        /// wait a second.
-        /// </summary>
-        internal TimeSpan  MeterReadInterval   { get; set; } = EVSEMeter.DefaultReadInterval;
-
-        /// <summary>
-        /// How long after a failure a meter is tried again; for a test that
-        /// cannot wait five seconds.
-        /// </summary>
-        internal TimeSpan  MeterRetryInterval  { get; set; } = EVSEMeter.DefaultRetryInterval;
-
-        #endregion
-
-        #region Events
-
-        /// <summary>
-        /// The meters of this station, as <see cref="MetersStatusJSON"/> says
-        /// them without its timestamp, whenever what it says changed - which,
-        /// for a meter that is read, is every second.
-        /// </summary>
-        public event Action<JObject>?  MetersChanged;
-
         #endregion
 
 
-        #region MeterOf(EVSE)
+        #region MeterOf(EVSE) / IdentityFor(EVSE, Operation)
 
         /// <summary>
         /// The meter of the given EVSE, where it is read.
         /// </summary>
         public EVSEMeter? MeterOf(Byte EVSE)
 
-            => meters.TryGetValue(EVSE, out var meter)
-                   ? meter
-                   : null;
-
-        #endregion
-
-        #region IdentityFor(EVSE, Operation)
+            => MeterReaderOf(MeterIdOf(EVSE)) as EVSEMeter;
 
         /// <summary>
         /// Whom this station is to the meter of an EVSE for a read or a write,
@@ -158,443 +98,161 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         public IdentityChoice IdentityFor(Byte             EVSE,
                                           ModbusOperation  Operation)
-        {
 
-            var meter = metersFile.MeterOf(EVSE);
-
-            return MeterIdentityFor(Operation == ModbusOperation.Read
-                                        ? meter?.ReadIdentity
-                                        : meter?.WriteIdentity,
-                                    Operation,
-                                    $"the meter of {V2GLabelOf(EVSE)}");
-
-        }
+            => MeterIdentityOf(MeterIdOf(EVSE), Operation);
 
         #endregion
 
-        #region (private) ExchangeOverTheMeterConnection(URL, Unit, Request, CancellationToken)
+        #region (private static) MeterIdOf(EVSE) / EVSEOfMeter(Id)
 
         /// <summary>
-        /// One request to the meter of an EVSE that is read over a connection of
-        /// this station: over the connection of the type "EnergyMeter" of its URL.
+        /// The id of the meter of an EVSE: its number.
         /// </summary>
-        /// <exception cref="InvalidOperationException">No such connection is written down, or it is not up.</exception>
-        private Task<Byte[]> ExchangeOverTheMeterConnection(org.GraphDefined.Vanaheimr.Hermod.HTTP.URL  URL,
-                                                            Byte               Unit,
-                                                            Byte[]             Request,
-                                                            CancellationToken  CancellationToken)
-        {
+        private static String MeterIdOf(Byte EVSE)
 
-            var connection  = MeterConnectionOf(URL)
-                                  ?? throw new InvalidOperationException($"No connection to an energy meter at {URL} is written down: add one of the type 'EnergyMeter', with what this station signs in with there.");
+            => EVSE.ToString(CultureInfo.InvariantCulture);
 
-            return ExchangeWithMeter(connection.Id, Unit, Request, CancellationToken);
+        /// <summary>
+        /// The EVSE a meter is of, by its id; null for an id that is no EVSE's.
+        /// </summary>
+        private static Byte? EVSEOfMeter(String Id)
 
-        }
+            => Byte.TryParse(Id, NumberStyles.None, CultureInfo.InvariantCulture, out var evse)
+                   ? evse
+                   : null;
 
         #endregion
 
-        #region (private) JudgedAs(Meter) / DescribeServer(Service, Server)
+
+        #region What the station says of its meters (WWCPNode.NodeMeters.cs)
 
         /// <summary>
-        /// The meter as the node's judgements of servers name it: its host and
-        /// port over Modbus/TLS, the host of its connection over wss:// - or
-        /// null where it is read without TLS of its own, over ws:// or ssh://.
+        /// The meter of every EVSE that has one configured, in the order of the
+        /// EVSEs.
         /// </summary>
-        private static String? JudgedAs(MeterConfiguration? Meter)
+        protected override IReadOnlyList<(String Id, MeterSettings Settings)> ConfiguredMeters()
+        {
 
-            => Meter?.Endpoint.Over is not org.GraphDefined.Vanaheimr.Hermod.HTTP.URL over
-                   ? Meter?.Endpoint.Server
-                   : over.ToString().StartsWith("wss://", StringComparison.OrdinalIgnoreCase)
-                         ? over.Host.ToString()
-                         : null;
+            var file = metersFile;
+
+            return [.. EVSEs.Select (evse  => file.MeterOf(evse.Id)).
+                             OfType<MeterConfiguration>().
+                             Select (meter => (MeterIdOf(meter.EVSE), meter.Settings))];
+
+        }
+
+        /// <summary>
+        /// Every EVSE is where a meter may be read, whether one is or not.
+        /// </summary>
+        public override IReadOnlyList<String> MeterSlots()
+
+            => [.. EVSEs.Select(evse => MeterIdOf(evse.Id))];
+
+        protected override String AboutMeter(String Id)
+
+            => EVSEOfMeter(Id) is Byte evse
+                   ? V2GLabelOf(evse)
+                   : base.AboutMeter(Id);
+
+        protected override String TheMeter(String Id)
+
+            => EVSEOfMeter(Id) is Byte evse
+                   ? $"the meter of {V2GLabelOf(evse)}"
+                   : base.TheMeter(Id);
 
         /// <summary>
         /// A meter as a security event names it: the EVSEs it is the meter of,
         /// and where it is - "EVSE 1 (10.0.0.5:802)" (white paper "Secure
         /// Modbus", section 9.3).
         /// </summary>
-        public override String DescribeServer(String  Service,
-                                              String  Server)
-        {
+        protected override String DescribeMeterServer(IReadOnlyList<String>  Ids,
+                                                      String                 Server)
 
-            if (Service != MeterCertificateUsage)
-                return base.DescribeServer(Service, Server);
-
-            var evses = EVSEs.Where (evse => JudgedAs(metersFile.MeterOf(evse.Id)) == Server).
-                              Select(evse => evse.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)).
-                              ToArray();
-
-            return evses.Length switch {
-                       0  => Server,
-                       1  => $"EVSE {evses[0]} ({Server})",
-                       _  => $"EVSEs {String.Join(", ", evses)} ({Server})"
-                   };
-
-        }
-
-        #endregion
-
-        #region (private) MeterSecurityEvent(Type, TechInfo)
+            => Ids.Count switch {
+                   0  => Server,
+                   1  => $"EVSE {Ids[0]} ({Server})",
+                   _  => $"EVSEs {String.Join(", ", Ids)} ({Server})"
+               };
 
         /// <summary>
-        /// Tell the CSMS of a security event of a meter this station reads, by
-        /// the OCPP node of every version, now or once it is in reach.
+        /// The meter of an EVSE is read by an <see cref="EVSEMeter"/>, which
+        /// signs the EVSE's sessions as well.
         /// </summary>
-        private void MeterSecurityEvent(String  Type,
-                                        String  TechInfo)
+        protected override MeterReader NewMeterReader(String                                                                Id,
+                                                      MeterEndpoint                                                         Endpoint,
+                                                      String                                                                About,
+                                                      Func<ModbusOperation, IdentityChoice>                                 IdentityFor,
+                                                      Func<X509Certificate2?, X509Chain?, SslPolicyErrors, MeterJudgement>  Judge,
+                                                      TimeSpan?                                                             StaleAfter)
+
+            => new EVSEMeter(EVSEOfMeter(Id) ?? throw new ArgumentException($"'{Id}' is the number of no EVSE.", nameof(Id)),
+                             Endpoint,
+                             About,
+                             IdentityFor,
+                             Judge,
+                             Log,
+                             TimeProvider,
+                             MeterReadInterval,
+                             MeterRetryInterval,
+                             NameResolver,
+                             ExchangeOverTheMeterConnection,
+                             StaleAfter);
+
+        /// <summary>
+        /// A pin learned on first use goes into the meter's entry of the
+        /// "meters" section, as a pin somebody typed would.
+        /// </summary>
+        protected override Boolean TryKeepMeterPins(String       Id,
+                                                    ServerPins   Pins,
+                                                    out String?  Error)
         {
 
-            Log.Notice($"Security event {Type} for the CSMS: {TechInfo}", "meter", "ocpp", "security");
-
-            try
+            if (EVSEOfMeter(Id) is not Byte evse || metersFile.MeterOf(evse) is not MeterConfiguration meter)
             {
-                ReportSecurityEvent(null, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
-            }
-            catch (Exception e)
-            {
-                Log.Warning($"The security event '{Type}' could not be queued: {e.Message}", "meter", "ocpp", "security");
+                Error = $"No meter is read at EVSE {Id}.";
+                return false;
             }
 
-        }
+            var changed = metersFile.With(evse, meter with { Pins = Pins });
 
-        #endregion
-
-        #region (private) MeterConnectionOf(URL)
-
-        /// <summary>
-        /// The connection of the type "EnergyMeter" a meter of the given URL is
-        /// read over, or null where none is written down.
-        /// </summary>
-        private ConnectionEntry? MeterConnectionOf(org.GraphDefined.Vanaheimr.Hermod.HTTP.URL URL)
-        {
-
-            var url = URL.ToString();
-
-            return Connections?.Connections.FirstOrDefault(entry => entry.ConnectionType == protocols.WWCP.Node.Connections.ConnectionType.EnergyMeter &&
-                                                                    entry.URL.ToString() == url);
-
-        }
-
-        #endregion
-
-        #region (private) JudgeMeterOf(EVSE, Endpoint, Certificate, Chain, PolicyErrors)
-
-        /// <summary>
-        /// Whether to go ahead with the certificate the meter of an EVSE showed,
-        /// as the node judges every meter (see <see cref="WWCPNode.JudgeMeter"/>) -
-        /// with what its entry holds it to, and learns.
-        /// </summary>
-        private MeterJudgement JudgeMeterOf(Byte               EVSE,
-                                            MeterEndpoint      Endpoint,
-                                            X509Certificate2?  Certificate,
-                                            X509Chain?         Chain,
-                                            SslPolicyErrors    PolicyErrors)
-
-            => JudgeMeter(Endpoint,
-                          metersFile.MeterOf(EVSE)?.Pins,
-                          Certificate,
-                          Chain,
-                          PolicyErrors,
-                          (what, fingerprint) => LearnMeterPin(EVSE, Endpoint, what, fingerprint));
-
-        #endregion
-
-        #region (private) LearnMeterPin(EVSE, Endpoint, What, Fingerprint)
-
-        /// <summary>
-        /// Hold the meter of an EVSE to the fingerprint it was first believed
-        /// with, from now on: written into its entry of the "meters" section, as
-        /// a pin somebody typed would be.
-        /// </summary>
-        /// <remarks>
-        /// Asked from inside the handshake that believed it. Waits a moment for a
-        /// reconfiguration somebody else is in the middle of, and leaves the
-        /// lesson to the next connection where that takes longer.
-        /// </remarks>
-        /// <returns>Whether the meter is held to it now.</returns>
-        private Boolean LearnMeterPin(Byte             EVSE,
-                                      MeterEndpoint    Endpoint,
-                                      TrustOnFirstUse  What,
-                                      String           Fingerprint)
-        {
-
-            if (!reconfigureLock.Wait(MeterLearningWait))
+            if (!ConfigFile.TryReplaceSection(MetersConfiguration.SectionName, changed.ToJSON(), out Error))
                 return false;
 
-            try
-            {
-
-                // Not where the meter is read any more - moved while it was
-                // being judged: what it showed says nothing about where it is.
-                if (metersFile.MeterOf(EVSE) is not MeterConfiguration meter || meter.Endpoint != Endpoint)
-                    return false;
-
-                var pins = meter.Pins ?? ServerPins.None;
-
-                // Learned already - by another connection, or by somebody's hand
-                // in between: the pin that is there is the one that counts.
-                if ((What == TrustOnFirstUse.Root ? pins.Roots : pins.Certificates).Count > 0)
-                    return true;
-
-                var changed = metersFile.With(EVSE, meter with { Pins = pins.Learning(What, Fingerprint) });
-
-                if (!ConfigFile.TryReplaceSection(MetersConfiguration.SectionName, changed.ToJSON(), out var error))
-                {
-                    Log.Error($"{V2GLabelOf(EVSE)}: what its meter is held to from now on could not be written into '{ConfigFile.Path}': {error}",
-                              "meter", "certificates", "security");
-                    return false;
-                }
-
-                // Told as learned, by the news of the handshake: only kept as
-                // what the meter is held to.
-                lock (heldLock)
-                {
-                    metersFile = changed;
-                    TellWhatTheMetersAreHeldTo(null);
-                }
-
-                return true;
-
-            }
-            finally
-            {
-                reconfigureLock.Release();
-            }
+            metersFile = changed;
+            return true;
 
         }
-
-        #endregion
-
-
-        #region (private) StartMeters()
 
         /// <summary>
-        /// Begin reading the meter of every EVSE that is to have one read.
+        /// A meter of the station is shown with its EVSE, by its id and its
+        /// label, and with what it signed.
         /// </summary>
-        private void StartMeters()
+        protected override void DecorateMeterStatus(String   Id,
+                                                    JObject  Status)
         {
 
-            Certificates.OnChanged += TryTheMetersAgain;
-
-            lock (evseWatchLock)
-                lastMeters = MetersJSON().ToString(Formatting.None);
-
-            // Before the first handshake, which may learn a pin.
-            StartFollowingWhatTheMetersAreHeldTo();
-
-            foreach (var evse in EVSEs)
-                if (metersFile.MeterOf(evse.Id) is MeterConfiguration meter)
-                    StartMeter(meter);
-
-        }
-
-        #endregion
-
-        #region (private) StartMeter(Meter)
-
-        private void StartMeter(MeterConfiguration Meter)
-        {
-
-            var evse     = Meter.EVSE;
-            var endpoint = Meter.Endpoint;
-
-            var reader   = new EVSEMeter(
-                               evse,
-                               endpoint,
-                               V2GLabelOf(evse),
-                               operation => IdentityFor(evse, operation),
-                               (certificate, chain, errors) => JudgeMeterOf(evse, endpoint, certificate, chain, errors),
-                               Log,
-                               TimeProvider,
-                               MeterReadInterval,
-                               MeterRetryInterval,
-                               NameResolver,
-                               ExchangeOverTheMeterConnection,
-                               Meter.ReadingTimeout
-                           );
-
-            meters[evse] = reader;
-            readAs[evse] = Meter;
-
-            reader.Start();
-
-        }
-
-        #endregion
-
-        #region (private) TryTheMetersAgain()
-
-        /// <summary>
-        /// The store changed: a meter that had no identity to be shown, or whose
-        /// certificate chained to no root, may now have one - and one that was
-        /// believed through a root that no longer vouches for it is connected
-        /// anew.
-        /// </summary>
-        private void TryTheMetersAgain()
-        {
-
-            foreach (var meter in meters.Values)
-                meter.TryAgainNow();
-
-            _ = ConnectAnewWhereTheRootIsGone();
-
-        }
-
-        #endregion
-
-        #region (private) ConnectAnewWhereTheRootIsGone()
-
-        /// <summary>
-        /// Connect anew to every meter read over Modbus/TLS that was believed
-        /// through a root of the store which no longer vouches for it: deleted,
-        /// switched off, or no longer for "meter" or the meter's group of roots
-        /// (white paper "Secure Modbus", section 9.2).
-        /// </summary>
-        /// <remarks>
-        /// A connection to a meter is kept, and its certificate is looked at
-        /// only when it is made: without this, a meter would go on being read
-        /// on the strength of a root that was taken away. A meter read over a
-        /// WebSocket is the node's to connect anew, as every connection of the
-        /// type "EnergyMeter" is.
-        /// </remarks>
-        private async Task ConnectAnewWhereTheRootIsGone()
-        {
-
-            if (!started)
+            if (EVSEOfMeter(Id) is not Byte evse)
                 return;
 
-            await meterChanges.WaitAsync();
+            Status.AddFirst(new JProperty("label", EVSEs.FirstOrDefault(candidate => candidate.Id == evse)?.PhysicalReference ?? Id));
+            Status.AddFirst(new JProperty("evse",  evse));
 
-            try
-            {
-                foreach (var (id, meter) in meters.ToArray())
-                {
-
-                    if (readAs.GetValueOrDefault(id) is not MeterConfiguration configuration ||
-                        configuration.Endpoint.Over is not null                                ||
-                        JudgedAs(configuration) is not String server                           ||
-                        MetersNotBelieved([ server ]) is not [ protocols.WWCP.Node.ServerJudgement judgement ])
-                    {
-                        continue;
-                    }
-
-                    Log.Notice($"{meter.About}: its meter at {meter.Endpoint} is connected anew, because the root '{judgement.AnchoredBy ?? judgement.RootFingerprint}' it was believed through no longer vouches for it.",
-                               "meter", "certificates", "security");
-
-                    await EndMeter(id);
-                    StartMeter(configuration);
-
-                }
-            }
-            catch (Exception e)
-            {
-                Log.Warning($"The meters could not be connected anew after a change of the roots: {e.Message}", "meter", "certificates");
-            }
-            finally
-            {
-                meterChanges.Release();
-            }
+            Status["signed"] = SignedSessionSummary(evse);
 
         }
 
-        #endregion
-
-        #region ServersOf(Service)
-
         /// <summary>
-        /// The servers judged as meters are the node's connections of the type
-        /// "EnergyMeter" and the meters this station reads over Modbus/TLS.
+        /// Stop reading every meter - what a station does when it stops: its
+        /// sampling and signing first.
         /// </summary>
-        public override IEnumerable<String> ServersOf(String Service)
-
-            => Service == MeterCertificateUsage
-                   ? [.. base.ServersOf(Service).
-                             Concat  (EVSEs.Select(evse => JudgedAs(metersFile.MeterOf(evse.Id))).OfType<String>()).
-                             Distinct(StringComparer.OrdinalIgnoreCase)]
-                   : base.ServersOf(Service);
-
-        #endregion
-
-        #region (private) FollowTheMeters()
-
-        /// <summary>
-        /// After the EVSEs or the meters were changed: stop reading the meters
-        /// of EVSEs that are gone, or that are read another way now, and begin
-        /// reading the ones that are new or changed. A meter read as it was is
-        /// left alone - and so is every other EVSE's.
-        /// </summary>
-        private async Task FollowTheMeters()
-        {
-
-            if (!started)
-                return;
-
-            await meterChanges.WaitAsync();
-
-            try
-            {
-
-                var reading = metersFile;
-
-                foreach (var (id, meter) in meters.ToArray())
-                {
-
-                    var evse = EVSEs.FirstOrDefault(candidate => candidate.Id == id);
-                    var now  = evse is null ? null : reading.MeterOf(id);
-
-                    if (now is not null && now.SameReadingAs(readAs.GetValueOrDefault(id)))
-                        continue;
-
-                    Log.Notice(evse is null
-                                   ? $"EVSE {id} is gone, and its meter at {meter.Endpoint} is no longer read."
-                                   : now is null
-                                         ? $"{meter.About}: its meter at {meter.Endpoint} is no longer read."
-                                         : $"{meter.About}: its meter is read as {now} now.",
-                               "meter", "config");
-
-                    await EndMeter(id);
-
-                }
-
-                foreach (var evse in EVSEs)
-                    if (!meters.ContainsKey(evse.Id) && reading.MeterOf(evse.Id) is MeterConfiguration meter)
-                        StartMeter(meter);
-
-            }
-            finally
-            {
-                meterChanges.Release();
-            }
-
-        }
-
-        #endregion
-
-        #region (private) EndMeter(EVSE) / EndTheMeters()
-
-        private async Task EndMeter(Byte EVSE)
-        {
-            readAs.TryRemove(EVSE, out _);
-
-            if (meters.TryRemove(EVSE, out var meter))
-                await meter.DisposeAsync();
-        }
-
-        /// <summary>
-        /// Stop reading every meter - what a station does when it stops.
-        /// </summary>
-        protected virtual async Task EndTheMeters()
+        protected override async Task EndTheMeters()
         {
 
             StopAllSampling();
 
             await StopSigning();
 
-            Certificates.OnChanged -= TryTheMetersAgain;
-
-            foreach (var evse in meters.Keys.ToArray())
-                await EndMeter(evse);
+            await base.EndTheMeters();
 
         }
 
@@ -605,7 +263,7 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Ask the meter of an EVSE one Modbus request, as the identity this
-        /// station is to it for what the request does - see <see cref="EVSEMeter.Ask"/>.
+        /// station is to it for what the request does - see <see cref="MeterReader.Ask"/>.
         /// </summary>
         /// <returns>What came back; null where no meter is read at that EVSE.</returns>
         public Task<JObject>? AskMeter(Byte               EVSE,
@@ -613,96 +271,6 @@ namespace cloud.charging.open.ChargingStation
                                        CancellationToken  CancellationToken = default)
 
             => MeterOf(EVSE)?.Ask(Request, CancellationToken);
-
-        #endregion
-
-
-        #region MetersStatusJSON()
-
-        /// <summary>
-        /// How each meter that is to be read stands right now - whether it is
-        /// read, over what, and what it measures - and what time it is here.
-        /// </summary>
-        public JObject MetersStatusJSON()
-        {
-
-            var now  = TimeProvider.GetUtcNow();
-            var json = MetersJSON();
-
-            json.AddFirst(new JProperty("timestamp", now.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
-
-            return json;
-
-        }
-
-        #endregion
-
-        #region (private) MetersJSON()
-
-        private JObject MetersJSON()
-
-            => new (
-                   new JProperty("meters", new JArray(
-                       EVSEs.Where (evse => metersFile.MeterOf(evse.Id) is not null).
-                             Select(evse => {
-
-                                 var json = MeterOf(evse.Id)?.StatusJSON() ?? new JObject(
-                                                new JProperty("endpoint",  metersFile.MeterOf(evse.Id)!.Endpoint.ToJSON()),
-                                                new JProperty("state",     "notStarted")
-                                            );
-
-                                 json.AddFirst(new JProperty("label", evse.PhysicalReference ?? evse.Id.ToString()));
-                                 json.AddFirst(new JProperty("evse",  evse.Id));
-
-                                 json["signed"] = SignedSessionSummary(evse.Id);
-
-                                 return json;
-
-                             })
-                   ))
-               );
-
-        #endregion
-
-        #region ReportMeterChanges()
-
-        /// <summary>
-        /// Look at the meters, and tell <see cref="MetersChanged"/> when they are
-        /// not as they were the last time - what the station does once a second
-        /// while it runs, beside looking at its EVSEs.
-        /// </summary>
-        /// <returns>Whether they changed.</returns>
-        public Boolean ReportMeterChanges()
-        {
-
-            JObject json;
-
-            lock (evseWatchLock)
-            {
-
-                json = MetersJSON();
-
-                var said = json.ToString(Formatting.None);
-
-                if (said == lastMeters)
-                    return false;
-
-                lastMeters = said;
-
-            }
-
-            try
-            {
-                MetersChanged?.Invoke(json);
-            }
-            catch (Exception e)
-            {
-                Log.Warning($"Telling who follows the meters that they changed failed: {e.Message}", "meter");
-            }
-
-            return true;
-
-        }
 
         #endregion
 
