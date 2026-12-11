@@ -200,7 +200,11 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(signed["status"]?.Value<String>(), Is.EqualTo("Accepted"), signed.ToString(Formatting.None));
 
-            await Until(() => StateOf(1) == "reading", () => "the meter was not read with the enrolled certificate: " + MeterOfEVSE(1));
+            // The meter may be read with the certificate as soon as the store
+            // has it - as the identity with the least role that may read -,
+            // before its entry is saved to read with it.
+            await Until(() => StateOf(1) == "reading" && EntryInTheFile(1)?["identities"]?["read"]?.Type == JTokenType.String,
+                        () => "the meter was not read with the enrolled certificate: " + MeterOfEVSE(1) + " " + EntryInTheFile(1));
 
             var identity = EntryInTheFile(1)?["identities"]?["read"]?.Value<String>();
 
