@@ -1138,7 +1138,7 @@ namespace cloud.charging.open.ChargingStation
                     continue;
                 }
 
-                var (success, notTaken, _) = await UpdateMeterConfiguration(changed.ToJSON(), CancellationToken.None, origin);
+                var (success, notTaken, _) = await UpdateMeterConfiguration(changed.ToCompleteJSON(), CancellationToken.None, origin);
 
                 if (success)
                     Log.Notice($"The meter of EVSE {evse} {(use == "both" ? "reads and writes" : use + "s")} as '{IdentityId}', enrolled by EnrollCertificate {Pending.RequestId}.",

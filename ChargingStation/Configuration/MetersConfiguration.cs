@@ -68,13 +68,17 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// <param name="WriteIdentity">The id of the TLS identity shown to it to write; null for writing nothing.</param>
     /// <param name="TariffText">The tariff its sessions are signed with, OCMF "TT": "001;EUR;0;35;0;0" in the Bonn form, or free text; null for none.</param>
     /// <param name="EVSEId">The EVSE its sessions are signed at, OCMF "CI": "DE*GEF*E0001*1"; null for none.</param>
+    /// <param name="Purpose">What it is read for beside being shown - as every kind of node says it; a station's meters are the EVSEs'.</param>
+    /// <param name="ReadingTimeout">How long its last reading counts without a new one; null for the reader's own.</param>
     public sealed record MeterConfiguration(Byte           EVSE,
                                             MeterEndpoint  Endpoint,
-                                            ServerPins?    Pins           = null,
-                                            String?        ReadIdentity   = null,
-                                            String?        WriteIdentity  = null,
-                                            String?        TariffText     = null,
-                                            String?        EVSEId         = null)
+                                            ServerPins?    Pins            = null,
+                                            String?        ReadIdentity    = null,
+                                            String?        WriteIdentity   = null,
+                                            String?        TariffText      = null,
+                                            String?        EVSEId          = null,
+                                            MeterPurpose   Purpose         = MeterPurpose.Other,
+                                            TimeSpan?      ReadingTimeout  = null)
     {
 
         #region Data
@@ -131,7 +135,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
                 return false;
 
             if (settings is not null)
-                Meter = new MeterConfiguration(evse, settings.Endpoint, settings.Pins, settings.ReadIdentity, settings.WriteIdentity, tariff, evseId);
+                Meter = new MeterConfiguration(evse, settings.Endpoint, settings.Pins, settings.ReadIdentity, settings.WriteIdentity, tariff, evseId, settings.Purpose, settings.ReadingTimeout);
 
             return true;
 
@@ -241,7 +245,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// EVSE, the tariff and the EVSE id, which are the station's.
         /// </summary>
         public MeterSettings Settings
-            => new (Endpoint, Pins, ReadIdentity, WriteIdentity);
+            => new (Endpoint, Pins, ReadIdentity, WriteIdentity, Purpose, ReadingTimeout);
 
         #endregion
 
@@ -259,6 +263,30 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             if (TariffText is not null) json["tariffText"] = TariffText;
             if (EVSEId     is not null) json["evseId"]     = EVSEId;
+
+            return json;
+
+        }
+
+        #endregion
+
+        #region ToCompleteJSON()
+
+        /// <summary>
+        /// The entry with what the file leaves out where it is the default -
+        /// what it is read for and how long a reading counts - said all the
+        /// same, so that saving it sets them, where an entry the Meters page
+        /// saves, which says neither, keeps them.
+        /// </summary>
+        public JObject ToCompleteJSON()
+        {
+
+            var json = ToJSON();
+
+            json["purpose"]        = Purpose.AsText();
+            json["readingTimeout"] = ReadingTimeout is TimeSpan timeout
+                                         ? (Int64) timeout.TotalSeconds
+                                         : JValue.CreateNull();
 
             return json;
 

@@ -1484,6 +1484,18 @@ believed to be is held to a certificate or a root, or learned the first time,
 like a time server. The page also has a Modbus client that asks one request at a
 time, as the identity for what it does.
 
+What a meter is read for is its `purpose` - `gridConnection`, `generation` or
+`other`, the default -, and `readingTimeout` how many seconds its last reading
+counts without a new one (1 to 3600; by default three read intervals and the
+five seconds of a timeout). A meter whose last reading no longer counts is
+`unreachable`, with no reading. Both are set over OCPP - the variables
+`Purpose` and `ReadingTimeout` of the meter's `ModbusTLSClientController`,
+`meters.<n>.purpose` and `meters.<n>.readingTimeout` in OCPP 1.6 - or in the
+file; a save on the page keeps them. What the meter read last is there as well,
+read-only and monitorable: `PowerImported` and `PowerExported` in W,
+`EnergyImported` and `EnergyExported` in Wh, and `ReadAt`, all empty while no
+reading counts (white paper "Secure Modbus", section 9.7.3).
+
 ### Asking a meter
 
 QueryModbus of the white paper
@@ -1500,7 +1512,8 @@ exception, both PDUs, whom the station showed the meter and what it made of
 the meter's certificate or host key -, and where nothing was sent, a reason
 code says why.
 
-A CSMS asks over OCPP 1.6 and 2.1, the command line with `querymodbus`, and
+A CSMS names the meter of an EVSE, or a meter by its id (`"meter"`) - here the
+number of its EVSE, `"2"` for the meter of EVSE 2. A CSMS asks over OCPP 1.6 and 2.1, the command line with `querymodbus`, and
 the Modbus client of the Meters page by choosing how it signs in - all three
 get the same answer. There is no switch for writes: the certificate and the
 role decide. While a transaction runs at the EVSE, the station checks the role

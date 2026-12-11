@@ -428,13 +428,22 @@ namespace cloud.charging.open.ChargingStation
 
                 var changed = sent;
 
-                if (sent is not null && hasShown)
+                // What the meter is read for and how long a reading counts are
+                // kept where the entry saved does not say them - the page's
+                // form has neither, and a CSMS may have set them.
+                if (changed is not null && inTheFile.MeterOf(evse) is MeterConfiguration before)
+                    changed = changed with {
+                                  Purpose         = JSON.ContainsKey("purpose")        ? changed.Purpose        : before.Purpose,
+                                  ReadingTimeout  = JSON.ContainsKey("readingTimeout") ? changed.ReadingTimeout : before.ReadingTimeout
+                              };
+
+                if (changed is not null && hasShown)
                 {
 
                     if (!ServerPins.TryAfterAPageSaved(inTheFile.MeterOf(evse)?.Pins, shown, sent.Pins, path, out var pins, out error))
                         return (false, error, false);
 
-                    changed = sent with { Pins = pins };
+                    changed = changed with { Pins = pins };
 
                 }
 

@@ -117,7 +117,24 @@ namespace cloud.charging.open.ChargingStation
                        "WriteRole"      => meter is null ? "" : RoleOf(EVSE, ModbusOperation.Write),
                        "State"          => meter is null
                                                ? "notRead"
-                                               : MeterOf(EVSE)?.StatusJSON().Value<String>("state") ?? "notStarted",
+                                               : MeterOf(EVSE)?.State ?? "notStarted",
+                       "Purpose"        => (meter?.Purpose ?? MeterPurpose.Other) switch {
+                                               MeterPurpose.GridConnection  => "GridConnection",
+                                               MeterPurpose.Generation      => "Generation",
+                                               _                            => "Other"
+                                           },
+                       "ReadingTimeout" => meter?.ReadingTimeout is TimeSpan timeout
+                                               ? ((Int64) timeout.TotalSeconds).ToString(CultureInfo.InvariantCulture)
+                                               : "",
+                       "PowerImported"  => MeterOf(EVSE)?.Reading?.Power_W.All is Decimal drawn
+                                               ? Math.Max(drawn, 0m).ToString(CultureInfo.InvariantCulture)
+                                               : "",
+                       "PowerExported"  => MeterOf(EVSE)?.Reading?.Power_W.All is Decimal back
+                                               ? Math.Max(-back, 0m).ToString(CultureInfo.InvariantCulture)
+                                               : "",
+                       "EnergyImported" => MeterOf(EVSE)?.Reading?.Imported_Wh?.ToString(CultureInfo.InvariantCulture) ?? "",
+                       "EnergyExported" => MeterOf(EVSE)?.Reading?.Exported_Wh?.ToString(CultureInfo.InvariantCulture) ?? "",
+                       "ReadAt"         => MeterOf(EVSE)?.Reading?.At.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) ?? "",
                        _                => MeterConnectionValue(meter, Variable) ?? MeterTLSValue(meter, Variable)
                    };
 
@@ -173,6 +190,18 @@ namespace cloud.charging.open.ChargingStation
             => Meter.Endpoint.Over is org.GraphDefined.Vanaheimr.Hermod.HTTP.URL over
                    ? MeterConnectionOf(over) is { IsKeyPinned: false } connection ? connection.Pins : null
                    : Meter.Pins;
+
+        /// <summary>
+        /// The variables of a meter that say what it is read for and how long a
+        /// reading of it counts (white paper "Secure Modbus", section 9.7.3).
+        /// </summary>
+        private static readonly String[] MeterSettingVariables    = [ "Purpose", "ReadingTimeout" ];
+
+        /// <summary>
+        /// The variables of a meter that say what it read last, as long as that
+        /// counts (section 9.7.3).
+        /// </summary>
+        private static readonly String[] MeterReadingVariables    = [ "PowerImported", "PowerExported", "EnergyImported", "EnergyExported", "ReadAt" ];
 
         /// <summary>
         /// The variables of a meter that say what its certificate is held to.
@@ -333,6 +362,27 @@ namespace cloud.charging.open.ChargingStation
                               : Changed! with { WriteIdentity = id.Length > 0 ? id : null };
 
             }
+
+            #endregion
+
+            #region What it is read for, and how long a reading counts: Purpose and ReadingTimeout
+
+            if (Values.TryGetValue("Purpose", out var purposeSent))
+            {
+
+                if (MeterPurposeExtensions.TryParse(purposeSent) is not MeterPurpose purpose)
+                    return Fail($"{where}.Purpose must be GridConnection, Generation or Other.", out Error);
+
+                Changed = Changed! with { Purpose = purpose };
+
+            }
+
+            if (Values.TryGetValue("ReadingTimeout", out var timeoutSent))
+                Changed = Changed! with {
+                              ReadingTimeout = timeoutSent.Trim().Length == 0
+                                                   ? null
+                                                   : TimeSpan.FromSeconds(Int64.Parse(timeoutSent.Trim(), CultureInfo.InvariantCulture))
+                          };
 
             #endregion
 
@@ -503,10 +553,11 @@ namespace cloud.charging.open.ChargingStation
             public IEnumerable<String> Meters                  => [.. Station.EVSEs.Select(evse => evse.Id.ToString(CultureInfo.InvariantCulture))];
 
             public IEnumerable<String> MeterVariables          => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", "ReadRole", "WriteRole", "State",
+                                                                    .. MeterSettingVariables, .. MeterReadingVariables,
                                                                     .. MeterPinVariables, .. MeterJudgementVariables,
                                                                     .. MeterConnectionVariables, .. MeterConnectionStateVariables ];
 
-            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", .. MeterPinVariables, .. MeterConnectionVariables ];
+            public IEnumerable<String> WritableMeterVariables  => [ "URL", "Unit", "ReadIdentity", "WriteIdentity", .. MeterSettingVariables, .. MeterPinVariables, .. MeterConnectionVariables ];
 
             public String? Value(String Variable)
                 => Station.MeterControllerValue(Variable);
@@ -620,7 +671,7 @@ namespace cloud.charging.open.ChargingStation
 
                         if (success && ofTheEntry)
                             (success, error, notSaved) = await Station.UpdateMeterConfiguration(
-                                                                   changed?.ToJSON() ?? new JObject(new JProperty("evse", evse)),
+                                                                   changed?.ToCompleteJSON() ?? new JObject(new JProperty("evse", evse)),
                                                                    CancellationToken,
                                                                    origin
                                                                );

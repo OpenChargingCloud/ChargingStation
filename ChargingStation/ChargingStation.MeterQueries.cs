@@ -97,12 +97,33 @@ namespace cloud.charging.open.ChargingStation
 
             #region The EVSE and its meter
 
+            // A meter named by its id is the meter of an EVSE here: its id is
+            // the EVSE's number, as the meters' variables and keys name it
+            // (white paper "Secure Modbus", section 9.7.3).
+            if (Query.Meter is String meterId)
+            {
+
+                if (Query.EVSE is not null)
+                    return ModbusQueryResult.Rejected(ModbusQueryRefusals.InvalidRequest, "Either an EVSE or a meter is to be named, not both.", Query.EVSE);
+
+                if (!Byte.TryParse(meterId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ofEVSE) ||
+                    !EVSEs.Any(evse => evse.Id == ofEVSE))
+                    return ModbusQueryResult.Rejected(ModbusQueryRefusals.NoMeter,
+                                                      $"This station reads no meter '{meterId}': its meters are named by the numbers of their EVSEs, {String.Join(", ", EVSEs.Select(evse => evse.Id))}.");
+
+                Query = Query with { EVSE = ofEVSE, Meter = null };
+
+            }
+
+            if (Query.EVSE is null)
+                return ModbusQueryResult.Rejected(ModbusQueryRefusals.InvalidRequest, "Either an EVSE or a meter is to be named.");
+
             if (Query.EVSE > Byte.MaxValue || !EVSEs.Any(evse => evse.Id == Query.EVSE))
                 return ModbusQueryResult.Rejected(ModbusQueryRefusals.UnknownEVSE,
                                                   $"This station has no EVSE {Query.EVSE}; it has {String.Join(", ", EVSEs.Select(evse => evse.Id))}.",
                                                   Query.EVSE);
 
-            var evseId = (Byte) Query.EVSE;
+            var evseId = (Byte) Query.EVSE.Value;
 
             if (MeterOf(evseId) is not EVSEMeter meter)
                 return ModbusQueryResult.Rejected(ModbusQueryRefusals.NoMeter, $"No meter is read at {V2GLabelOf(evseId)}.", Query.EVSE);

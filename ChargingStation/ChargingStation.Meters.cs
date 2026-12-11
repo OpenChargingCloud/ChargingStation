@@ -410,7 +410,8 @@ namespace cloud.charging.open.ChargingStation
                                MeterReadInterval,
                                MeterRetryInterval,
                                NameResolver,
-                               ExchangeOverTheMeterConnection
+                               ExchangeOverTheMeterConnection,
+                               Meter.ReadingTimeout
                            );
 
             meters[evse] = reader;

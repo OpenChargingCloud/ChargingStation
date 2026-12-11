@@ -92,7 +92,8 @@ namespace cloud.charging.open.ChargingStation.Meters
                          TimeSpan?                                                            ReadInterval   = null,
                          TimeSpan?                                                            RetryInterval  = null,
                          IDNSClient?                                                          DNSClient      = null,
-                         ExchangeOverConnection?                                              OverConnection = null)
+                         ExchangeOverConnection?                                              OverConnection = null,
+                         TimeSpan?                                                            StaleAfter     = null)
 
             : base(EVSE.ToString(System.Globalization.CultureInfo.InvariantCulture),
                    Endpoint,
@@ -104,7 +105,8 @@ namespace cloud.charging.open.ChargingStation.Meters
                    ReadInterval,
                    RetryInterval,
                    DNSClient,
-                   OverConnection)
+                   OverConnection,
+                   StaleAfter)
 
         {
             this.EVSE = EVSE;
