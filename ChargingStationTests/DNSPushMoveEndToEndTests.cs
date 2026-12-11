@@ -19,6 +19,8 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
 
@@ -31,12 +33,14 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
+using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 using cloud.charging.open.protocols.OCPP.WebSockets;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
@@ -91,6 +95,13 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// </summary>
         private readonly ConcurrentBag<OCPPWebSocketServer>               refusing  = [];
 
+        // One node of the CSMS over wss://, on both addresses of its name (continuity token).
+        private static readonly ECDsa                                     tlsKey    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        private X509Certificate2?                                         tlsCertificate;
+        private OCPPWebSocketServer?                                      tlsServer;
+        private IPPort                                                    tlsPort;
+        private readonly ConcurrentQueue<WebSocketDuplicateConnection>    tlsDuplicates  = new ();
+
         #endregion
 
         #region SetUp / TearDown
@@ -110,6 +121,12 @@ namespace cloud.charging.open.ChargingStation.Tests
             CSMSNode("csmsA", IPv4Address.Parse("127.0.0.1"));
             CSMSNode("csmsB", IPv4Address.Parse("127.0.0.2"));
 
+        }
+
+        [OneTimeTearDown]
+        public void DisposeTheKey()
+        {
+            tlsKey.Dispose();
         }
 
         [TearDown]
@@ -134,6 +151,16 @@ namespace cloud.charging.open.ChargingStation.Tests
             }
 
             station = null;
+
+            // What the TLS node announced of HTTP/3 for its port is not to send a later test's client,
+            // which may get the same port, over HTTP/3.
+            if (tlsServer is not null)
+                WebSocketAlternativeServices.Forget(URL.Parse(TLSEndpoint));
+
+            tlsServer = null;
+            tlsCertificate?.Dispose();
+            tlsCertificate = null;
+            tlsDuplicates.Clear();
             csmsNodes.Clear();
             servers.  Clear();
             disposing.Clear();
@@ -239,6 +266,61 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region (private) TLSNode()
+
+        /// <summary>
+        /// A node of the CSMS over wss://, on every address - both of its name -, judging a second connection
+        /// of an identity as it does by default (Probe): one server, wherever the station dials it.
+        /// </summary>
+        private OCPPWebSocketServer TLSNode()
+        {
+
+            var request = new CertificateRequest("CN=csms.example.org", tlsKey, HashAlgorithmName.SHA256);
+
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], false));
+
+            using (var made = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30)))
+                tlsCertificate = X509CertificateLoader.LoadPkcs12(made.Export(X509ContentType.Pfx, "x"), "x", X509KeyStorageFlags.UserKeySet);
+
+            var node    = new OCPPv2_1.CSMS.TestCSMSNode(
+                              Id:                NetworkingNode_Id.Parse("csmsT"),
+                              VendorName:        "GraphDefined",
+                              Model:             "A node of a CSMS over TLS",
+                              HTTPAPI_Disabled:  true
+                          );
+
+            var server  = node.AttachWebSocketServer(
+                              IPAddress:                  IPv4Address.Any,
+                              RequireAuthentication:      false,
+                              DisableWebSocketPings:      true,
+                              ServerCertificateSelector:  (tcpServer, tcpClient) => tlsCertificate!,
+                              AutoStart:                  true
+                          );
+
+            server.OnDuplicateConnection += (timestamp, sender, duplicate, cancellationToken) => {
+                tlsDuplicates.Enqueue(duplicate);
+                return Task.CompletedTask;
+            };
+
+            node.OCPP.IN.OnBootNotificationRequestReceived += (timestamp, sender, connection, request, cancellationToken) => {
+                Interlocked.Increment(ref boots);
+                return Task.CompletedTask;
+            };
+
+            tlsPort   = server.IPPort;
+            tlsServer = server;
+
+            csmsNodes.Add(node);
+            servers.  Add(server);
+
+            return server;
+
+        }
+
+        #endregion
+
         #region (private) AStation(DNSChanges)
 
         /// <summary>
@@ -246,7 +328,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// there, subscribed to that name at the name server over SSH; its peer follows
         /// DNS changes as given.
         /// </summary>
-        private async Task AStation(DNSChangeSettings DNSChanges)
+        private async Task AStation(DNSChangeSettings  DNSChanges,
+                                    Boolean            OverTLS   = false)
         {
 
             var at = Path.Combine(directory, "station");
@@ -264,8 +347,11 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                               """), out var error),
                         Is.True, error);
 
-            Assert.That(station.Connections.TryAddConnection(I18NString.Create("The CSMS, by its name"), URL.Parse($"ws://csms.example.org:{csmsPort}/cs001"), "CSMS", true, null, null,
-                                                             out var id, out error, OCPPVersion: "2.1"),
+            Assert.That(OverTLS
+                            ? station.Connections.TryAddConnection(I18NString.Create("The CSMS, by its name"), URL.Parse(TLSEndpoint), "CSMS", true, null, null,
+                                                                   out var id, out error, OCPPVersion: "2.1", ServerKeyPins: KeyPin.FromKey(tlsKey).ToHex())
+                            : station.Connections.TryAddConnection(I18NString.Create("The CSMS, by its name"), URL.Parse($"ws://csms.example.org:{csmsPort}/cs001"), "CSMS", true, null, null,
+                                                                   out id, out error, OCPPVersion: "2.1"),
                         Is.True, error);
 
             connection = id!;
@@ -284,6 +370,27 @@ namespace cloud.charging.open.ChargingStation.Tests
                         Is.True,
                         $"the station did not get connected, accepted and subscribed: {started.OutboundConnections[connection]}, {started.RegistrationJSON()}, " +
                         $"{started.DNSConfigurationJSON()}");
+
+        }
+
+        #endregion
+
+        #region (private) TLSEndpoint / TokenKept()
+
+        private String TLSEndpoint
+            => $"wss://csms.example.org:{tlsPort}/cs001";
+
+        /// <summary>
+        /// The continuity token the station keeps on disk for the endpoint of its connection over wss://.
+        /// </summary>
+        private String? TokenKept()
+        {
+
+            var file = Path.Combine(station!.Connections.Path, ContinuityTokenStore.FileName);
+
+            return File.Exists(file)
+                       ? JObject.Parse(File.ReadAllText(file))[URL.Parse(TLSEndpoint).ToString()]?.Value<String>()
+                       : null;
 
         }
 
@@ -596,6 +703,122 @@ namespace cloud.charging.open.ChargingStation.Tests
         }
 
         #endregion
+
+        #region C1_AMoveToTheSameServer_PresentsTheToken_AndReplacesTheOldConnectionAtOnce()
+
+        /// <summary>
+        /// The other address of the name is the same server: without proof, a second connection of the
+        /// identity is probed there and refused while the first answers. The token of the connection the
+        /// station has (white paper "EVQI Transport", section 12.5) replaces it at once.
+        /// </summary>
+        [Test]
+        public async Task C1_AMoveToTheSameServer_PresentsTheToken_AndReplacesTheOldConnectionAtOnce()
+        {
+
+            var server = TLSNode();
+
+            await AStation(new DNSChangeSettings(OnDNSChange.MoveOnRemoval, 0, null, null), OverTLS: true);
+
+            var from   = ConnectedTo()!;
+            var to     = Other(from);
+            var first  = server.ConnectionsOf(server.IdentityOf(server.WebSocketConnections.Single())!).Single();
+            var token  = server.ContinuityTokenOf(first);
+
+            Assert.That(token,        Is.Not.Null, "the server gives a token over wss://");
+            Assert.That(TokenKept(),  Is.EqualTo(token), "the station keeps it on disk, per endpoint");
+
+            zone!.Set(A(to));
+
+            Assert.That(await Within(() => EventsOf("DNSPushMovedTarget").Length == 1 && ConnectedTo() == to),
+                        Is.True, $"it did not move: at {ConnectedTo()}, events {String.Join("; ", events)}, {station!.OutboundConnections[connection]}");
+
+            var now = server.ConnectionsOf(server.IdentityOf(first) ?? tlsDuplicates.Single().Identity);
+
+            Assert.Multiple(() => {
+                Assert.That(tlsDuplicates.Select(duplicate => duplicate.Decision),  Is.EqualTo(new[] { WebSocketDuplicateDecision.ReplacedByContinuity }));
+                Assert.That(EventsOf("DNSChangeMoveFailed"),                        Is.Empty);
+                Assert.That(boots,                                                  Is.EqualTo(1), "a move is not a restart");
+                Assert.That(now,                                                    Has.Count.EqualTo(1));
+                Assert.That(TokenKept(),                                            Is.Not.EqualTo(token).And.EqualTo(server.ContinuityTokenOf(now.Single())),
+                                                                                    "the new connection's token is kept");
+                Assert.That(station!.RegistrationJSON()["2.1"]?["state"]?.Value<String>(),  Is.EqualTo("Accepted"));
+            });
+
+            // The old connection was superseded by the station's own newer one: no back-off, no loss.
+            Assert.That(await Within(() => station!.OutboundConnections[connection].StartsWith("Connected", StringComparison.Ordinal), 5),
+                        Is.True, station!.OutboundConnections[connection]);
+
+        }
+
+        #endregion
+
+        #region C2_WithoutTokens_TheSameServerRefusesTheMove_AndItStays()
+
+        /// <summary>
+        /// The same move against a server that gives no tokens: its probe finds the old connection alive and
+        /// refuses the new one with 409, and the station stays where it is.
+        /// </summary>
+        [Test]
+        public async Task C2_WithoutTokens_TheSameServerRefusesTheMove_AndItStays()
+        {
+
+            var server = TLSNode();
+
+            server.ContinuityTokens = false;
+
+            await AStation(new DNSChangeSettings(OnDNSChange.MoveOnRemoval, 0, null, null), OverTLS: true);
+
+            var from = ConnectedTo()!;
+
+            Assert.That(TokenKept(), Is.Null, "a server that gives none leaves none to keep");
+
+            zone!.Set(A(Other(from)));
+
+            Assert.That(await Within(() => EventsOf("DNSChangeMoveFailed").Length == 1),
+                        Is.True, $"no DNSChangeMoveFailed: events {String.Join("; ", events)}");
+
+            Assert.Multiple(() => {
+                Assert.That(EventsOf("DNSChangeMoveFailed")[0],                     Does.Contain("answered 409"));
+                Assert.That(tlsDuplicates.Select(duplicate => duplicate.Decision),  Is.Not.Empty.And.All.EqualTo(WebSocketDuplicateDecision.Refused));
+                Assert.That(ConnectedTo(),                                          Is.EqualTo(from));
+                Assert.That(station!.OutboundConnections[connection],               Does.StartWith("Connected"));
+                Assert.That(boots,                                                  Is.EqualTo(1));
+            });
+
+        }
+
+        #endregion
+
+        #region C3_TheToken_IsKeptOnDisk_ForItsEndpoint_AndReadAgain()
+
+        /// <summary>
+        /// The token survives a restart (decision 22): it is written beside the station's connections, per
+        /// endpoint, and what reads that directory again finds it - the token of the connection the station
+        /// has, and after a move the token of the new one.
+        /// </summary>
+        [Test]
+        public async Task C3_TheToken_IsKeptOnDisk_ForItsEndpoint_AndReadAgain()
+        {
+
+            var server = TLSNode();
+
+            await AStation(new DNSChangeSettings(OnDNSChange.MoveOnRemoval, 0, null, null), OverTLS: true);
+
+            var current = server.WebSocketConnections.Single(webSocket => !webSocket.IsClosed);
+            var again   = new ContinuityTokenStore(station!.Connections.Path);
+
+            Assert.Multiple(() => {
+                Assert.That(server.ContinuityTokenOf(current),          Is.Not.Null);
+                Assert.That(again.TokenFor(URL.Parse(TLSEndpoint)),     Is.EqualTo(server.ContinuityTokenOf(current)));
+                Assert.That(again.Count,                                Is.EqualTo(1));
+                Assert.That(File.ReadAllText(Path.Combine(station.Connections.Path, ContinuityTokenStore.FileName)),
+                                                                        Does.Contain(URL.Parse(TLSEndpoint).ToString()));
+            });
+
+        }
+
+        #endregion
+
 
     }
 
