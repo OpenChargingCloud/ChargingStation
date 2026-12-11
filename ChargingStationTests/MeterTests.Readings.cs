@@ -90,8 +90,8 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// What a CSMS sets a meter to be read for, and how long a reading
-        /// counts, go into its entry of the file - and stay where the Meters
-        /// page saves the entry, whose form has neither. A purpose that is none
+        /// counts, go into its entry of the file - and stay where an entry is
+        /// saved without them, as a client that knows neither saves it. A purpose that is none
         /// and a timeout out of range are refused; an empty timeout is the
         /// reader's own.
         /// </summary>
@@ -145,6 +145,64 @@ namespace cloud.charging.open.ChargingStation.Tests
             });
 
         }
+
+        #endregion
+
+        #region ThePage_ShowsAndSavesWhatAMeterIsReadFor()
+
+        /// <summary>
+        /// The Meters page has what a meter is read for and how long a reading
+        /// of it counts, with the station's own time where it says none; saved
+        /// there, both go into the meter's entry and to its controller, and a
+        /// timeout of null is the station's own again.
+        /// </summary>
+        [Test]
+        public async Task ThePage_ShowsAndSavesWhatAMeterIsReadFor()
+        {
+
+            ImportIdentity(SunSpecRoles.ReadOnly);
+            ImportRoot(ChargingStation.MeterCertificateUsage);
+
+            await ReadTheMeterOf(1, "127.0.0.1", meterA.Port);
+
+            var page = Station.MetersConfigurationJSON();
+
+            Assert.Multiple(() => {
+                Assert.That(OnThePage(page, 1)?.Value<String>("purpose"),        Is.EqualTo("other"));
+                Assert.That(OnThePage(page, 1)?["readingTimeout"]?.Type,         Is.EqualTo(JTokenType.Null));
+                Assert.That(page["defaults"]?.Value<Int32>("readingTimeout"),    Is.EqualTo((Int32) Math.Ceiling((3 * Station.MeterReadInterval).TotalSeconds + 5)),
+                            "not three read intervals and the five seconds of a timeout");
+            });
+
+            await ReadTheMeterOf(1, "127.0.0.1", meterA.Port, new JProperty("purpose", "gridConnection"), new JProperty("readingTimeout", 30));
+
+            page = Station.MetersConfigurationJSON();
+
+            Assert.Multiple(() => {
+                Assert.That(OnThePage(page, 1)?.Value<String>("purpose"),        Is.EqualTo("gridConnection"));
+                Assert.That(OnThePage(page, 1)?.Value<Int32>("readingTimeout"),  Is.EqualTo(30));
+                Assert.That(EntryInTheFile(1)!.Value<String>("purpose"),          Is.EqualTo("gridConnection"));
+                Assert.That(MeterVariable(1, "Purpose"),                           Is.EqualTo("GridConnection"));
+                Assert.That(MeterVariable(1, "ReadingTimeout"),                    Is.EqualTo("30"));
+            });
+
+            await ReadTheMeterOf(1, "127.0.0.1", meterA.Port, new JProperty("purpose", "gridConnection"), new JProperty("readingTimeout", JValue.CreateNull()));
+
+            Assert.Multiple(() => {
+                Assert.That(OnThePage(Station.MetersConfigurationJSON(), 1)?["readingTimeout"]?.Type,  Is.EqualTo(JTokenType.Null));
+                Assert.That(EntryInTheFile(1)!.ContainsKey("readingTimeout"),                           Is.False, "a timeout of null was not the station's own");
+                Assert.That(MeterVariable(1, "ReadingTimeout"),                                         Is.Empty);
+                Assert.That(MeterVariable(1, "Purpose"),                                                Is.EqualTo("GridConnection"));
+            });
+
+        }
+
+        /// <summary>The meter of an EVSE as the Meters page is given it.</summary>
+        private static JObject? OnThePage(JObject Page, Byte EVSE)
+
+            => (Page["meters"] as JArray)!.
+                   OfType<JObject>().
+                   FirstOrDefault(meter => meter.Value<Byte>("evse") == EVSE);
 
         #endregion
 

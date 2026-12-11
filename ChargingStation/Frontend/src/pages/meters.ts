@@ -1,4 +1,4 @@
-import { api, type MeterIdentity, type MeterLink, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type ModbusQueryAnswer, type ModbusQueryAsk, type SignedSession, ApiError } from '../api/client';
+import { api, type MeterIdentity, type MeterLink, type MeterPurpose, type MeterStatus, type MeterStates, type MetersConfiguration, type MeterUpdate, type MeterValuesConfiguration, type ModbusAnswer, type ModbusAsk, type ModbusQueryAnswer, type ModbusQueryAsk, type SignedSession, ApiError } from '../api/client';
 import { auth } from '../auth';
 import { toURL } from '@node/basePath';
 import { must } from '@node/html';
@@ -23,6 +23,11 @@ import { html, nothing, render, repeat, type TemplateResult } from '@node/view';
  * is believed. Whom this station is to it is a TLS identity of the
  * certificate store for reading and one for writing, because a SunSpec meter
  * decides by the role in a certificate what its peer may do.
+ *
+ * What a meter is read for - the grid connection, generation or anything
+ * else - and how long its last reading counts are set here as a CSMS sets
+ * them over OCPP; what it read last is shown, power and energy imported and
+ * exported, as long as that reading counts.
  *
  * A meter that signs charging sessions - one with the session model of
  * OpenChargingCloud's Modbus/TLS meter - is told when a session begins and
@@ -272,6 +277,31 @@ export const metersPage: Page = {
                             <span class="hint">This EVSE as OCMF <code>CI</code> names it, signed into each session.</span>
                         </label>
 
+                        <label>Read for
+                            <select name="purpose" ?disabled=${!mayChange}>
+                                ${purposes.map(([ value, text ]) => html`
+                                    <option value="${value}" ?selected=${meter.purpose === value}>${text}</option>
+                                `)}
+                            </select>
+                            <span class="hint">
+                                For load management: whether the meter measures where the site meets the grid - the meters
+                                said so are summed -, or what a plant on the site generates. A CSMS sets the same as the
+                                meter's <code>ModbusTLSClientController.Purpose</code>.
+                            </span>
+                        </label>
+
+                        <label>A reading counts for
+                            <input type="number" name="readingTimeout" min="1" max="${maxReadingTimeout}" step="1"
+                                   value="${meter.readingTimeout ?? ''}" ?disabled=${!mayChange}
+                                   placeholder="${station.defaults.readingTimeout}" />
+                            <span class="hint">
+                                Seconds its last reading counts without a new one; after that the meter is unreachable and
+                                nothing is said of what it measures. Empty for the station's own:
+                                ${station.defaults.readingTimeout} seconds, three reads and a timeout. A CSMS sets the same as
+                                <code>ModbusTLSClientController.ReadingTimeout</code>.
+                            </span>
+                        </label>
+
                         ${pinsFieldset(draftOf(meter.heldTo), {
                               service:   station.usage,
                               what:      'meter',
@@ -327,7 +357,7 @@ export const metersPage: Page = {
                                 ? html`<p class="muted small">Not said yet.</p>`
                                 : html`
                                     <div class="kv-list">
-                                        <div class="kv"><span class="k">State</span><span class="v meter-state">${state.state}${state.since ? html`, since ${formatTimestamp(state.since)}` : nothing}</span></div>
+                                        <div class="kv"><span class="k">State</span><span class="v meter-state">${state.state}${state.since && !staleSince(state) ? html`, since ${formatTimestamp(state.since)}` : nothing}</span></div>
                                         ${state.connection
                                               ? html`
                                                   <div class="kv"><span class="k">Security</span><span class="v">${state.connection.protocol}, <code>${state.connection.cipherSuite}</code></span></div>
@@ -340,6 +370,7 @@ export const metersPage: Page = {
                                         ${state.connection?.sunSpec
                                               ? html`<div class="kv"><span class="k">SunSpec</span><span class="v meter-sunspec">from ${state.connection.sunSpec.base}, models ${state.connection.sunSpec.models.map(model => model.id).join(', ')} - read by ${state.connection.sunSpec.meter}</span></div>`
                                               : nothing}
+                                        ${readingRows(state)}
                                     </div>
                                     ${state.error ? html`<p class="form-error meter-error">${state.error}</p>` : nothing}
                                   `}
@@ -537,6 +568,13 @@ export const metersPage: Page = {
 
             // Read before whileSaving switches the form off - FormData leaves a
             // switched-off control out.
+            const readingTimeout = numberOrNull(numberField(form, 'readingTimeout'));
+
+            if (readingTimeout !== null && (!Number.isInteger(readingTimeout) || readingTimeout < 1 || readingTimeout > maxReadingTimeout)) {
+                error.textContent = `Say for how many seconds a reading counts - a whole number from 1 to ${maxReadingTimeout}, or nothing for the station's own.`;
+                return;
+            }
+
             const update = withPins<MeterUpdate>({
                                evse:         meter.evse,
                                host:         field(form, 'host'),
@@ -546,6 +584,8 @@ export const metersPage: Page = {
                                                write:  field(form, 'writeIdentity') || null },
                                tariffText:   field(form, 'tariffText').trim() || null,
                                evseId:       field(form, 'evseId').trim()     || null,
+                               purpose:      (field(form, 'purpose') || 'other') as MeterPurpose,
+                               readingTimeout,
                                pinsAsShown:  asShown(meter.heldTo)
                            }, pins.draft);
 
@@ -842,6 +882,66 @@ function asked(Form: HTMLFormElement): void {
     for (const option of Form.querySelectorAll<HTMLOptionElement>('option'))
         option.defaultSelected = option.selected;
 
+}
+
+
+/** What a meter can be read for, as the page offers it. */
+const purposes: [ MeterPurpose, string ][] = [
+    [ 'other',           'its EVSE alone, or anything else' ],
+    [ 'gridConnection',  'the grid connection of the site' ],
+    [ 'generation',      'a plant that generates' ]
+];
+
+/** The longest a reading counts, in seconds - MeterSettings.MaxReadingTimeout. */
+const maxReadingTimeout = 3600;
+
+
+/**
+ * Whether a meter is unreachable only because its last reading no longer
+ * counts: then it went so after that reading, not at the "since" of the
+ * reading it is in, which was before.
+ */
+function staleSince(State: MeterStatus): boolean {
+    return State.state === 'unreachable' && !!State.reading && !!State.since &&
+           Date.parse(State.since) <= Date.parse(State.reading.at);
+}
+
+
+/**
+ * What a meter read last: when, its power and its energy, imported and
+ * exported - as long as that reading counts. One that no longer does says
+ * only when it was read.
+ */
+export function readingRows(State: MeterStatus): TemplateResult | typeof nothing {
+
+    const reading = State.reading;
+
+    if (!reading)
+        return nothing;
+
+    if (State.state !== 'reading')
+        return html`<div class="kv"><span class="k">Last read</span><span class="v meter-stale">${formatTimestamp(reading.at)} - no longer counts, so nothing is said of what it measures</span></div>`;
+
+    const power = reading.power_W.all;
+
+    return html`
+        <div class="kv"><span class="k">Read at</span><span class="v meter-read-at">${formatTimestamp(reading.at)}</span></div>
+        <div class="kv"><span class="k">Power</span><span class="v meter-power">${power === null ? '-' : `${watts(Math.max(power, 0))} imported, ${watts(Math.max(-power, 0))} exported`}</span></div>
+        <div class="kv"><span class="k">Energy</span><span class="v meter-energy">${kWh(reading.imported_Wh)} imported, ${kWh(reading.exported_Wh)} exported</span></div>
+    `;
+
+}
+
+
+/** Watts as the page says them: whole, or to a tenth. */
+function watts(Value: number): string {
+    return `${Number.isInteger(Value) ? Value : Value.toFixed(1)} W`;
+}
+
+
+/** Watt-hours as kilowatt-hours to the watt-hour; "-" where the meter says none. */
+function kWh(Wh: number | null): string {
+    return Wh === null ? '-' : `${(Wh / 1000).toFixed(3)} kWh`;
 }
 
 

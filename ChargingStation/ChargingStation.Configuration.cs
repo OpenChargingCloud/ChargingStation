@@ -263,7 +263,8 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// How the meter of each EVSE is read - where, whom it is believed to
         /// be and what it was last believed with, whom this station is to it to
-        /// read and to write - and the identities of the store it can be shown.
+        /// read and to write, what it is read for and how long its reading
+        /// counts - and the identities of the store it can be shown.
         /// </summary>
         public JObject MetersConfigurationJSON()
 
@@ -272,8 +273,11 @@ namespace cloud.charging.open.ChargingStation
                    new JProperty("identities",  MeterIdentitiesJSON()),
                    new JProperty("usage",       MeterCertificateUsage),
                    new JProperty("defaults",    new JObject(
-                                                    new JProperty("port",  MeterEndpoint.DefaultPort.ToUInt16()),
-                                                    new JProperty("unit",  MeterEndpoint.DefaultUnit)
+                                                    new JProperty("port",            MeterEndpoint.DefaultPort.ToUInt16()),
+                                                    new JProperty("unit",            MeterEndpoint.DefaultUnit),
+                                                    // How long a reading counts where a meter does not say:
+                                                    // three read intervals and a timeout, as MeterReader.StaleAfter.
+                                                    new JProperty("readingTimeout",  (Int32) Math.Ceiling((3 * MeterReadInterval + EVSEMeter.DefaultTimeout).TotalSeconds))
                                                 )),
                    new JProperty("running",     started),
                    new JProperty("file",        ConfigFile.Path)
@@ -326,6 +330,13 @@ namespace cloud.charging.open.ChargingStation
                        new JProperty("tariffText",  meter?.TariffText),
                        new JProperty("evseId",      meter?.EVSEId),
 
+                       // What it is read for, and how long its last reading
+                       // counts without a new one - null for the station's own.
+                       new JProperty("purpose",         (meter?.Purpose ?? MeterPurpose.Other).AsText()),
+                       new JProperty("readingTimeout",  meter?.ReadingTimeout is TimeSpan readingTimeout
+                                                            ? (Int32) readingTimeout.TotalSeconds
+                                                            : null),
+
                        new JProperty("heldTo",      meter?.Pins is { SaysAnything: true } pins ? pins.ToJSON() : null),
                        new JProperty("judgement",   judged),
                        new JProperty("known",       server is not null && KnownServers.Get(MeterCertificateUsage, server) is KnownServer known
@@ -346,9 +357,9 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Change how the meter of one EVSE is read - {"evse": 1, "host": …,
-        /// "port": …, "unit": …, "identities": { "read": …, "write": … }, and
-        /// what its certificate is held to} - and put it into effect at once; a
-        /// blank host reads it nowhere.
+        /// "port": …, "unit": …, "identities": { "read": …, "write": … },
+        /// "purpose": …, "readingTimeout": …, and what its certificate is held
+        /// to} - and put it into effect at once; a blank host reads it nowhere.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -429,8 +440,8 @@ namespace cloud.charging.open.ChargingStation
                 var changed = sent;
 
                 // What the meter is read for and how long a reading counts are
-                // kept where the entry saved does not say them - the page's
-                // form has neither, and a CSMS may have set them.
+                // kept where the entry saved does not say them: a client that
+                // knows neither does not take away what a CSMS set.
                 if (changed is not null && inTheFile.MeterOf(evse) is MeterConfiguration before)
                     changed = changed with {
                                   Purpose         = JSON.ContainsKey("purpose")        ? changed.Purpose        : before.Purpose,

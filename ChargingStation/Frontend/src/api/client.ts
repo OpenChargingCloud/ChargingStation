@@ -164,7 +164,10 @@ export interface MeterStatus {
     evse:         number;
     label:        string;
     endpoint:     MeterEndpoint;
-    /** "reading", or what is in the way: "connecting", "noIdentity", "untrusted", "refused", "unreachable", "notSunSpec", "failed" - or "notStarted" before the station is. */
+    /**
+     * "reading", or what is in the way: "connecting", "noIdentity", "untrusted", "refused", "unreachable", "notSunSpec", "failed" - or "notStarted" before the station is.
+     * "unreachable" also where its last reading is older than its reading timeout: then that reading no longer counts.
+     */
     state:        string;
     since?:       string;
     error?:       string | null;
@@ -236,10 +239,20 @@ export interface MeterLink {
     tariffText:  string | null;
     /** The EVSE its sessions are signed at, OCMF "CI"; null for none. */
     evseId:      string | null;
+    /** What it is read for; "other" where nothing says. */
+    purpose:     MeterPurpose;
+    /** How many seconds its last reading counts without a new one; null for the station's own. */
+    readingTimeout:  number | null;
     heldTo:      ServerPins | null;
     judgement:   ServerJudgement | null;
     known:       KnownServer | null;
 }
+
+/**
+ * What a meter is read for: the grid connection - summed with the other meters
+ * said so -, what a plant on the site generates, or anything else.
+ */
+export type MeterPurpose = 'gridConnection' | 'generation' | 'other';
 
 /** The meters page's: each EVSE's meter, and the identities a meter can be shown. */
 /**
@@ -374,7 +387,8 @@ export interface MetersConfiguration {
     identities:  MeterIdentity[];
     /** What a TLS root of the store is for, where it vouches for meters alone. */
     usage:       string;
-    defaults:    { port: number; unit: number };
+    /** Where a meter does not say: its port, its unit, and how many seconds its last reading counts. */
+    defaults:    { port: number; unit: number; readingTimeout: number };
     running:     boolean;
     file:        string;
 }
@@ -388,6 +402,10 @@ export interface MeterUpdate extends PinKeys {
     identities:    { read: string | null; write: string | null };
     tariffText:    string | null;
     evseId:        string | null;
+    /** Left out, it stays as it is. */
+    purpose?:      MeterPurpose;
+    /** Seconds from 1 to 3600, or null for the station's own; left out, it stays as it is. */
+    readingTimeout?:  number | null;
     pinsAsShown?:  PinKeys;
 }
 

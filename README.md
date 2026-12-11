@@ -1490,11 +1490,12 @@ counts without a new one (1 to 3600; by default three read intervals and the
 five seconds of a timeout). A meter whose last reading no longer counts is
 `unreachable`, with no reading. Both are set over OCPP - the variables
 `Purpose` and `ReadingTimeout` of the meter's `ModbusTLSClientController`,
-`meters.<n>.purpose` and `meters.<n>.readingTimeout` in OCPP 1.6 - or in the
-file; a save on the page keeps them. What the meter read last is there as well,
+`meters.<n>.purpose` and `meters.<n>.readingTimeout` in OCPP 1.6 -, on the
+page, or in the file. What the meter read last is there as well,
 read-only and monitorable: `PowerImported` and `PowerExported` in W,
 `EnergyImported` and `EnergyExported` in Wh, and `ReadAt`, all empty while no
-reading counts (white paper "Secure Modbus", section 9.7.3).
+reading counts (white paper "Secure Modbus", section 9.7.3); the page shows
+the power and the energy, imported and exported, as long as the reading counts.
 
 ### Asking a meter
 

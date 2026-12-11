@@ -4,7 +4,9 @@
  * meter is read - where, whom it is believed to be, whom the station is to it
  * to read and to write - and leaves the others; and the Modbus client asks a
  * read and a write as the page says it will, shows what came back down to
- * the registers, and writes only for somebody who may.
+ * the registers, and writes only for somebody who may. What a meter is read
+ * for and how long its reading counts are saved with the rest, and what it
+ * read is shown while that reading counts.
  *
  * Run with `npm test`.
  */
@@ -14,13 +16,16 @@ import { asked, change, field, open, refused, submit, type, until, type Asked } 
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { MeterLink, MetersConfiguration, MeterUpdate, MeterValuesConfiguration, MeterValuesUpdate, ModbusAsk, ModbusQueryAsk } from '../api/client.ts';
+import type { MeterLink, MeterStates, MetersConfiguration, MeterUpdate, MeterValuesConfiguration, MeterValuesUpdate, ModbusAsk, ModbusQueryAsk } from '../api/client.ts';
 
 const { metersPage, registerValues } = await import('./meters.ts');
 const { unsaved }                    = await import('@node/unsaved');
 
 
 let held: MetersConfiguration;
+
+/** How the meters stand, where a test says it; else the stand-in's own. */
+let heldStates: MeterStates | null = null;
 
 /** What the owner of a transaction is told while it runs, as the stand-in station holds it. */
 let heldValues: MeterValuesConfiguration;
@@ -46,6 +51,8 @@ function aMeter(EVSE: number, Label: string, Host: string | null): MeterLink {
         identities:  { read: null, write: null },
         tariffText:  null,
         evseId:      null,
+        purpose:     'other',
+        readingTimeout:  null,
         heldTo:      null,
         judgement:   null,
         known:       null
@@ -58,7 +65,7 @@ function aStation(): MetersConfiguration {
         identities:  [ { id: 'aaaaaaaaaaaaaaaa', label: 'Meter reader', role: 'ReadOnlySunSpec',    subject: 'CN=Reader' },
                        { id: 'bbbbbbbbbbbbbbbb', label: 'Meter writer', role: 'GridServiceSunSpec', subject: 'CN=Writer' } ],
         usage:       'meter',
-        defaults:    { port: 802, unit: 1 },
+        defaults:    { port: 802, unit: 1, readingTimeout: 8 },
         running:     true,
         file:        'chargingstation.json'
     };
@@ -77,6 +84,9 @@ function station({ method, path, body }: Asked): unknown {
                                        ? aMeter(update.evse, meterOf(update.evse).label, null)
                                        : { ...meterOf(update.evse), read: true, host: update.host.trim(), port: update.port ?? 802, unit: update.unit ?? 1,
                                            identities: update.identities, tariffText: update.tariffText, evseId: update.evseId,
+                                           // ChargingStation.Configuration.cs: what is left out stays.
+                                           purpose:        update.purpose ?? meterOf(update.evse).purpose,
+                                           readingTimeout: update.readingTimeout === undefined ? meterOf(update.evse).readingTimeout : update.readingTimeout,
                                            heldTo: update.certificateFingerprint
                                                        ? { certificate: update.certificateFingerprint, root: null, certificates: [ update.certificateFingerprint ], roots: [],
                                                            onMismatch: 'refuse', trustOnFirstUse: null }
@@ -99,6 +109,9 @@ function station({ method, path, body }: Asked): unknown {
 
     if (path === '/configuration/meterValues')
         return heldValues;
+
+    if (path === '/status/meters' && heldStates !== null)
+        return heldStates;
 
     if (path === '/status/meters')
         return { meters: [ { evse: 1, label: 'A', endpoint: { host: '10.0.0.5', port: 802, unit: 1 }, state: 'noIdentity',
@@ -156,9 +169,10 @@ function station({ method, path, body }: Asked): unknown {
 
 const everything = [ 'meters:read', 'meters:edit', 'meters:run' ];
 
-async function opened(Permissions = everything, Station = aStation()): Promise<HTMLElement> {
+async function opened(Permissions = everything, Station = aStation(), States: MeterStates | null = null): Promise<HTMLElement> {
     held       = Station;
     heldValues = someValues();
+    heldStates = States;
     return open(metersPage, '/configuration/meters', Permissions, station, root => root.querySelector('#panel-evse-1') !== null);
 }
 
@@ -316,6 +330,73 @@ describe('the Meters page', () => {
         assert.equal(meterOf(1).host,                '10.0.0.5', 'the first EVSE\'s meter was changed by a save of the second');
 
         assert.equal(field(root, form(2), 'port').value, '802', 'the port the station took is not shown');
+
+    });
+
+    it('saves what a meter is read for and how long its reading counts, and refuses a time that is none before asking', async () => {
+
+        const root = await opened();
+
+        assert.equal(field<HTMLSelectElement>(root, form(1), 'purpose').value, 'other');
+        assert.equal(field(root, form(1), 'readingTimeout').placeholder, '8', 'the station\'s own time is not shown');
+
+        type(field(root, form(1), 'readingTimeout'), '0');
+        submit(root, form(1));
+
+        await until(() => (root.querySelector(`${form(1)} .form-error`)?.textContent ?? '') !== '', 'a time of none was not refused');
+
+        assert.match(root.querySelector(`${form(1)} .form-error`)!.textContent!, /from 1 to 3600/);
+        assert.equal(sent<MeterUpdate>('/configuration/meters').length, 0, 'a time of none was sent');
+
+        change(field<HTMLSelectElement>(root, form(1), 'purpose'), 'gridConnection');
+        type(field(root, form(1), 'readingTimeout'), '30');
+        submit(root, form(1));
+
+        await until(() => saved(root), 'what the meter is read for was not saved');
+
+        const update = sent<MeterUpdate>('/configuration/meters')[0];
+
+        assert.equal(update.purpose,         'gridConnection');
+        assert.equal(update.readingTimeout,  30);
+        assert.equal(field<HTMLSelectElement>(root, form(1), 'purpose').value, 'gridConnection', 'what the station took is not shown');
+        assert.equal(field(root, form(1), 'readingTimeout').value,             '30');
+
+        type(field(root, form(1), 'readingTimeout'), '');
+        submit(root, form(1));
+
+        await until(() => sent<MeterUpdate>('/configuration/meters').length === 2 && meterOf(1).readingTimeout === null, 'the station\'s own time was not asked for');
+
+        assert.equal(sent<MeterUpdate>('/configuration/meters')[1].readingTimeout, null);
+        assert.equal(meterOf(1).purpose, 'gridConnection', 'what it is read for went with the time');
+
+    });
+
+    it('shows the power and the energy a meter read, imported and exported, and none once that reading no longer counts', async () => {
+
+        const reading = { at: '2026-12-11T10:00:05.000Z', manufacturer: 'GraphDefined', model: 'M1', version: '1', serialNumber: '42',
+                          power_W:      { all: -1500, L1: -500, L2: -500, L3: -500 },
+                          current_A:    { all: null, L1: null, L2: null, L3: null },
+                          voltage_V:    { all: null, L1: null, L2: null, L3: null },
+                          frequency_Hz: 50, imported_Wh: 12345, exported_Wh: 2500 };
+
+        const standing = (State: string): MeterStates => ({ meters: [
+                             { evse: 1, label: 'A', endpoint: { host: '10.0.0.5', port: 802, unit: 1 }, state: State,
+                               since: '2026-12-11T10:00:00.000Z', error: null, reading } ] });
+
+        let root = await opened(everything, aStation(), standing('reading'));
+
+        const text = (Selector: string) => panel(root, 1).querySelector(Selector)?.textContent?.replace(/\s+/g, ' ').trim();
+
+        assert.equal(text('.meter-power'),  '0 W imported, 1500 W exported');
+        assert.equal(text('.meter-energy'), '12.345 kWh imported, 2.500 kWh exported');
+        assert.match(text('.meter-state')!, /^reading, since /);
+
+        root = await opened(everything, aStation(), standing('unreachable'));
+
+        assert.equal(panel(root, 1).querySelector('.meter-power'),  null, 'a reading that no longer counts is shown');
+        assert.equal(panel(root, 1).querySelector('.meter-energy'), null, 'a reading that no longer counts is shown');
+        assert.match(text('.meter-stale')!, /no longer counts/);
+        assert.equal(text('.meter-state'), 'unreachable', 'it is said to be unreachable since it began to be read');
 
     });
 
