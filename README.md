@@ -1587,6 +1587,15 @@ A meter whose session model is of before these readings (its length 11150 and
 not 11162), or one with no room left in the document, is said in the log, and
 the owner is told of the change all the same, with the station's own reading.
 
+A CSMS of OCPP 2.1 gives a running transaction a new tariff with
+`ChangeTransactionTariff`. That is a change too: the meter takes its reading
+at once, the owner is told - `TariffChanged`, with the new tariff's id as the
+`tariffId` of the transaction - and the next change is looked for in the new
+tariff; what the meter was told for the tariff before is replaced by it. A
+transaction without a meter that signs is told of its new tariff all the same,
+without a reading. Refused: a transaction not running here (`TxNotFound`), and
+a tariff in another currency than the one it is charged in (`NoCurrencyChange`).
+
 ## The display
 
 A page with no sign-in on it, for the screen on the front of the station:

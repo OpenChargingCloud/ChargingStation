@@ -105,9 +105,72 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         private static JObject? TariffChanged(CSMS CSMS)
 
+            => TariffsChanged(CSMS).FirstOrDefault();
+
+        private static JObject[] TariffsChanged(CSMS CSMS)
+
+            => [.. CSMS.Requests("TransactionEvent").
+                        Select(request => request[3] as JObject).
+                        Where (request => request?.Value<String>("triggerReason") == "TariffChanged").
+                        Cast<JObject>()];
+
+        /// <summary>
+        /// The transactionId of the transaction the CSMS was told began.
+        /// </summary>
+        private static String? Started(CSMS CSMS)
+
             => CSMS.Requests("TransactionEvent").
                     Select(request => request[3] as JObject).
-                    FirstOrDefault(request => request?.Value<String>("triggerReason") == "TariffChanged");
+                    FirstOrDefault(request => request?.Value<String>("eventType") == "Started")?
+                    ["transactionInfo"]?["transactionId"]?.Value<String>();
+
+        /// <summary>
+        /// A ChangeTransactionTariff of the CSMS, and the status the station
+        /// answered it with.
+        /// </summary>
+        private static async Task<String?> ChangeTariff(CSMS             CSMS,
+                                                        String           TransactionId,
+                                                        OCPPv2_1.Tariff  Tariff)
+        {
+
+            var id = Guid.NewGuid().ToString();
+
+            await CSMS.Ask(new JArray(2, id, "ChangeTransactionTariff",
+                                      new JObject(
+                                          new JProperty("transactionId",  TransactionId),
+                                          new JProperty("tariff",         Tariff.ToJSON())
+                                      )).ToString(Newtonsoft.Json.Formatting.None));
+
+            var answer = await CSMS.Sent(message => message[0].Value<Int32>() is 3 or 4 &&
+                                                    message[1].Value<String>() == id);
+
+            Assert.That(answer,                     Is.Not.Null,  "the station did not answer the ChangeTransactionTariff");
+            Assert.That(answer![0].Value<Int32>(),  Is.EqualTo(3), "the station refused the ChangeTransactionTariff: " + answer.ToString(Newtonsoft.Json.Formatting.None));
+
+            return answer[2]?["status"]?.Value<String>();
+
+        }
+
+        /// <summary>
+        /// A tariff of the given id: 0.40 per kWh up to the given time since the
+        /// start of a charge, 0.60 after - or 0.40 throughout.
+        /// </summary>
+        private static OCPPv2_1.Tariff Given(String     Id,
+                                             TimeSpan?  ChangesAfter  = null,
+                                             Currency?  Currency      = null)
+
+            => new (
+                   Id:        OCPPv2_1.Tariff_Id.Parse(Id),
+                   Currency:  Currency ?? org.GraphDefined.Vanaheimr.Illias.Currency.EUR,
+                   Energy:    new OCPPv2_1.TariffEnergy(
+                                  ChangesAfter is TimeSpan after
+                                      ? [
+                                            new OCPPv2_1.TariffEnergyPrice(0.40m, Conditions: new OCPPv2_1.TariffConditions(MaxTime: after)),
+                                            new OCPPv2_1.TariffEnergyPrice(0.60m)
+                                        ]
+                                      : [ new OCPPv2_1.TariffEnergyPrice(0.40m) ]
+                              )
+               );
 
         #endregion
 
@@ -243,6 +306,121 @@ namespace cloud.charging.open.ChargingStation.Tests
             await Until(() => Latest()?.State == SignedSessionState.Signed, "the session was not signed: " + Latest()?.ToJSON());
 
             Assert.That(Latest()!.Document, Does.Not.Contain("\"TX\":\"T\""));
+
+        }
+
+        #endregion
+
+        #region ANewTariffForARunningTransaction_IsReadAtOnce_AndItsNextChangeIsPlanned()
+
+        /// <summary>
+        /// A ChangeTransactionTariff of the CSMS: the meter takes its reading at
+        /// once, the CSMS is told with it and the id of the new tariff, and the
+        /// meter is told the next change of the new tariff - which replaces
+        /// the one of the tariff before.
+        /// </summary>
+        [Test]
+        public async Task ANewTariffForARunningTransaction_IsReadAtOnce_AndItsNextChangeIsPlanned()
+        {
+
+            var signer = new SigningMeter();
+
+            await using var meter = await MeterOnTheBench.Serving(pki, signer);
+            await using var csms  = await ConnectedOverOCPP21(new CSMS());
+
+            await SignedBy(meter);
+
+            Station.TariffChangeReadBack = TimeSpan.FromSeconds(1);
+            PricesChangeAfter(3600);
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out var error), Is.True, error);
+
+            await Until(() => Latest()?.State == SignedSessionState.Running, "the meter was not told the session began: " + Latest()?.ToJSON());
+            await Until(() => Started(csms) is not null, "the CSMS was not told the transaction began");
+            await Until(() => signer.TariffChangeCommands.Count >= 1, "the meter was not told of the change of the default tariff");
+
+            var startedAt    = Latest()!.StartedAt;
+            var transaction  = Started(csms)!;
+
+            // The new tariff changes its price four seconds from now.
+            var after   = TimeSpan.FromSeconds(Math.Ceiling((DateTimeOffset.UtcNow - startedAt).TotalSeconds) + 4);
+            var status  = await ChangeTariff(csms, transaction, Given("NEW", after));
+
+            Assert.That(status, Is.EqualTo("Accepted"));
+
+            await Until(() => TariffsChanged(csms).Length >= 2,
+                        () => "the CSMS was not told of the new tariff and of its change: " + String.Join(", ", csms.Requests("TransactionEvent").Select(request => request.ToString(Newtonsoft.Json.Formatting.None))));
+
+            var told      = TariffsChanged(csms);
+            var atOnce    = told[0];
+            var sampled   = atOnce["meterValue"]?[0]?["sampledValue"]?[0] as JObject;
+            var commands  = signer.TariffChangeCommands.ToArray();
+
+            Assert.Multiple(() => {
+
+                Assert.That(atOnce["transactionInfo"]?["tariffId"]?.Value<String>(),   Is.EqualTo("NEW"),   "not told which tariff it is charged by now");
+                Assert.That(sampled?.Value<Decimal>("value"),                          Is.EqualTo(102500m), "not the reading the meter took");
+                Assert.That(sampled?.Value<String>("context"),                         Is.EqualTo("Other"));
+                Assert.That(told[1]["transactionInfo"]?["tariffId"]?.Value<String>(),  Is.EqualTo("NEW"));
+
+                Assert.That(commands,          Has.Length.EqualTo(3), "the default tariff's change, the new tariff at once, its change");
+                Assert.That(commands[0].At,    Is.GreaterThan(startedAt.AddSeconds(3500)), "the default tariff's change");
+                Assert.That(commands[1].At,    Is.Null, "not at once");
+                Assert.That(commands[2].At,    Is.GreaterThanOrEqualTo(startedAt + after).And.LessThanOrEqualTo(startedAt + after + TimeSpan.FromSeconds(1)), "not the new tariff's change");
+
+            });
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => Latest()?.State == SignedSessionState.Signed, "the session was not signed: " + Latest()?.ToJSON());
+
+            var readings = JObject.Parse(Latest()!.Document!.Split('|')[1])["RD"]!.Select(reading => reading.Value<String>("TX")).ToArray();
+
+            Assert.That(readings, Is.EqualTo(new[] { "B", "T", "T", "E" }), "the change of the tariff before was not replaced");
+
+        }
+
+        #endregion
+
+        #region ANewTariff_IsRefusedForATransactionNotHere_OrInAnotherCurrency_AndToldWithoutAMeter()
+
+        /// <summary>
+        /// A ChangeTransactionTariff for a transaction not running here is
+        /// refused, as is a tariff in another currency than the one before;
+        /// a transaction without a meter that signs is told of its new tariff
+        /// all the same.
+        /// </summary>
+        [Test]
+        public async Task ANewTariff_IsRefusedForATransactionNotHere_OrInAnotherCurrency_AndToldWithoutAMeter()
+        {
+
+            await using var csms = await ConnectedOverOCPP21(new CSMS());
+
+            PricesChangeAfter(3600);
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out var error), Is.True, error);
+
+            await Until(() => Started(csms) is not null, "the CSMS was not told the transaction began");
+
+            var transaction  = Started(csms)!;
+
+            var notHere      = await ChangeTariff(csms, "NOT-HERE",   Given("NEW"));
+            var dollars      = await ChangeTariff(csms, transaction,  Given("USD", Currency: Currency.USD));
+            var taken        = await ChangeTariff(csms, transaction,  Given("NEW"));
+
+            Assert.Multiple(() => {
+                Assert.That(notHere,  Is.EqualTo("TxNotFound"));
+                Assert.That(dollars,  Is.EqualTo("NoCurrencyChange"));
+                Assert.That(taken,    Is.EqualTo("Accepted"));
+            });
+
+            await Until(() => TariffChanged(csms) is not null, "the CSMS was not told of the new tariff");
+
+            Assert.Multiple(() => {
+                Assert.That(TariffsChanged(csms),                                                Has.Length.EqualTo(1), "told of a tariff it refused");
+                Assert.That(TariffChanged(csms)!["transactionInfo"]?["tariffId"]?.Value<String>(), Is.EqualTo("NEW"));
+                Assert.That(TariffChanged(csms)!.Value<String>("eventType"),                     Is.EqualTo("Updated"));
+            });
 
         }
 

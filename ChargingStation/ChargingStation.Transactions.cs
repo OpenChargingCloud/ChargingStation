@@ -709,8 +709,18 @@ namespace cloud.charging.open.ChargingStation
                                 ? payload["offline"]!.Value<Boolean>()
                                 : (Boolean?) null;
 
+            // The tariff the transaction is charged by from this event on, where
+            // the CSMS gave it one or it began with one.
+            var tariffId  = payload["tariffId"]?.Value<String>() is String tariff
+                                ? OCPPv2_1.Tariff_Id.TryParse(tariff)
+                                : null;
+
+            // An event with no reading says none: OCPP knows no meter value
+            // without a sampled value.
             var meterValues = updated
-                                  ? SampledValues21(payload, timestamp)
+                                  ? payload["sampled"] is JArray { Count: > 0 }
+                                        ? SampledValues21(payload, timestamp)
+                                        : null
                                   : payload["meter_Wh"]?.Type is JTokenType.Float or JTokenType.Integer
                                   ? new[] {
                                         new OCPPv2_1.MeterValue(
@@ -764,6 +774,7 @@ namespace cloud.charging.open.ChargingStation
                                                                        _                                   => OCPPv2_1.StopTransactionReason.Other
                                                                    },
                                          RemoteStartId:      remoteStartId,
+                                         TariffId:           tariffId,
                                          TransactionLimits:  ticket is not null && (ticket.KWh is not null || ticket.Minutes is not null)
                                                                  ? new OCPPv2_1.TransactionLimits(
                                                                        MaxEnergy:  ticket.KWh     is Decimal kWh     ? WattHour.FromKWh(kWh)         : null,

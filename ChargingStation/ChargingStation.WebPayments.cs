@@ -160,6 +160,14 @@ namespace cloud.charging.open.ChargingStation
                     GetTariffs(request)
                 );
 
+            // A new tariff for a running transaction, from now on: a reading
+            // at once (ChargingStation.TariffChanges.cs).
+            ChargingStation.OnChangeTransactionTariffByOwner = (request, cancellationToken) =>
+
+                Task.FromResult<OCPPv2_1.CS.ChangeTransactionTariffResponse?>(
+                    ChangeTransactionTariff(request)
+                );
+
             ChargingStation.OnRequestStopTransactionByOwner = (request, cancellationToken) => {
 
                 var stopped = RemoteStop(request.TransactionId.ToString(), out var why);

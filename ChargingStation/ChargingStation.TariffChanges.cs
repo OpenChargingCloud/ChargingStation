@@ -44,7 +44,8 @@ namespace cloud.charging.open.ChargingStation
     /// <remarks>
     /// <para>
     /// <b>When.</b> The tariff of a charge is the default tariff of its EVSE
-    /// when it began, kept for the whole of it. From the prices of energy and
+    /// when it began, kept until the CSMS gives it another (below). From
+    /// the prices of energy and
     /// their conditions of the clock - the date, the day of the week, the
     /// time of day, in the station's local time - and of the duration since
     /// the start, the station works out the next moment the price of energy
@@ -64,6 +65,15 @@ namespace cloud.charging.open.ChargingStation
     /// or no room left in the document - is said in the log, and the CSMS is
     /// told of the change all the same, with the station's own reading; it
     /// bills the lower price then.
+    /// </para>
+    /// <para>
+    /// <b>A new tariff</b> the CSMS gives a running transaction with a
+    /// ChangeTransactionTariff of OCPP 2.1 is a change too: the meter takes
+    /// its reading at once, the CSMS is told - TariffChanged, with the id of
+    /// the new tariff - and the next change is looked for in the new tariff.
+    /// A tariff in another currency than the one before is refused
+    /// (NoCurrencyChange), as is one for a transaction not running here
+    /// (TxNotFound).
     /// </para>
     /// </remarks>
     public partial class ChargingStation
@@ -86,13 +96,160 @@ namespace cloud.charging.open.ChargingStation
                                         DateTimeOffset   StartedAt)
         {
             public Byte             EVSE       { get; } = EVSE;
-            public OCPPv2_1.Tariff  Tariff     { get; } = Tariff;
+            public OCPPv2_1.Tariff  Tariff     { get; set; } = Tariff;
             public DateTimeOffset   StartedAt  { get; } = StartedAt;
             public ITimer?          Timer      { get; set; }
             public Boolean          Said       { get; set; }
         }
 
         private readonly ConcurrentDictionary<String, TariffPlan>  tariffPlans  = new();
+
+        /// <summary>
+        /// The tariffs the CSMS gave running transactions, by their ids.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, OCPPv2_1.Tariff>  transactionTariffs  = new();
+
+        #endregion
+
+
+        #region ChangeTransactionTariff(Request)
+
+        /// <summary>
+        /// A new tariff for a running transaction, from now on (OCPP 2.1): the
+        /// meter of a signed session takes its reading at once, and the CSMS is
+        /// told with a TransactionEvent TariffChanged.
+        /// </summary>
+        /// <param name="Request">The ChangeTransactionTariff of the CSMS.</param>
+        public OCPPv2_1.CS.ChangeTransactionTariffResponse ChangeTransactionTariff(OCPPv2_1.CSMS.ChangeTransactionTariffRequest Request)
+        {
+
+            var id = Request.TransactionId.ToString();
+
+            StationTransaction? transaction;
+
+            lock (transactionsLock)
+            {
+                transaction = Transactions.Running.FirstOrDefault(running => running.Id == id);
+            }
+
+            if (transaction is null)
+                return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
+                           Request,
+                           OCPPv2_1.TariffChangeStatus.TxNotFound,
+                           new OCPPv2_1.StatusInfo("TxNotFound", $"No transaction '{id}' is running here.")
+                       );
+
+            if (TariffOf(transaction) is OCPPv2_1.Tariff before &&
+                !before.Currency.Equals(Request.Tariff.Currency))
+                return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
+                           Request,
+                           OCPPv2_1.TariffChangeStatus.NoCurrencyChange,
+                           new OCPPv2_1.StatusInfo("NoCurrencyChange", $"Transaction '{id}' is charged in {before.Currency}, not in {Request.Tariff.Currency}.")
+                       );
+
+            // Those of transactions no longer running go.
+            lock (transactionsLock)
+            {
+                foreach (var gone in transactionTariffs.Keys.Where(key => key != id && Transactions.Of(key)?.IsRunning != true).ToArray())
+                    transactionTariffs.TryRemove(gone, out _);
+            }
+
+            transactionTariffs[id] = Request.Tariff;
+
+            Log.Info($"Transaction '{id}' at EVSE {transaction.EVSE} is charged by the tariff '{Request.Tariff.Id}' from now on.",
+                     "transactions", "tariffs");
+
+            TakeTheNewTariff(transaction, Request.Tariff);
+
+            return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
+                       Request,
+                       OCPPv2_1.TariffChangeStatus.Accepted
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) TariffOf(Transaction)
+
+        /// <summary>
+        /// The tariff a transaction is charged by: the one the CSMS gave it, the
+        /// one its signed session began with, or the default tariff of its EVSE.
+        /// </summary>
+        private OCPPv2_1.Tariff? TariffOf(StationTransaction Transaction)
+
+            => transactionTariffs.TryGetValue(Transaction.Id, out var given)
+                   ? given
+                   : Transaction.SignedSession is String signedId && tariffPlans.TryGetValue(signedId, out var plan)
+                         ? plan.Tariff
+                         : DefaultTariffOf(Transaction.EVSE);
+
+        #endregion
+
+        #region (private) TakeTheNewTariff(Transaction, Tariff)
+
+        /// <summary>
+        /// A new tariff from now on: a reading of the meter of its signed
+        /// session at once, the CSMS told, the next change looked for in the
+        /// new tariff. Without a signed session the CSMS is told with the
+        /// station's own reading.
+        /// </summary>
+        private void TakeTheNewTariff(StationTransaction  Transaction,
+                                      OCPPv2_1.Tariff     Tariff)
+        {
+
+            var now = TimeProvider.GetUtcNow();
+
+            if (Transaction.SignedSession is not String signedId                                  ||
+                !signing.TryGetValue(Transaction.EVSE, out var current) || current != signedId   ||
+                MeterOf(Transaction.EVSE) is not EVSEMeter meter)
+            {
+                QueueTariffChanged(Transaction.Id, now, MeterOf(Transaction.EVSE)?.Reading?.Imported_Wh, Tariff.Id);
+                return;
+            }
+
+            var plan = tariffPlans.AddOrUpdate(
+                           signedId,
+                           _ => new TariffPlan(Transaction.EVSE, Tariff, Transaction.StartedAt),
+                           (_, kept) => { kept.Tariff = Tariff; return kept; }
+                       );
+
+            // The change of the tariff before is none any more; what the meter
+            // was told for it, a later reading of its own, is told another
+            // moment below - or stays a cut where the price does not change.
+            plan.Timer?.Dispose();
+            plan.Timer = null;
+
+            Signing(Transaction.EVSE, async () => {
+
+                if (!signing.TryGetValue(Transaction.EVSE, out var still) || still != signedId)
+                    return;
+
+                var answer = await meter.TariffChange(signedId, null, null, signingStops.Token);
+
+                if (answer.Done && answer.LastAt is DateTimeOffset at && answer.Last_kWh is Decimal kWh &&
+                    at >= now.AddSeconds(-1))
+                {
+                    Log.Info($"{meter.About}: the meter took its reading at the new tariff '{Tariff.Id}' at {at.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z: {kWh * 1000m} Wh.",
+                             "meter", "sessions", "tariffs");
+                    QueueTariffChanged(Transaction.Id, at, kWh * 1000m, Tariff.Id);
+                }
+
+                else
+                {
+
+                    if (!answer.Done)
+                        Say(plan, meter, answer);
+
+                    QueueTariffChanged(Transaction.Id, now, meter.Reading?.Imported_Wh, Tariff.Id);
+
+                }
+
+                await PlanTariffChange(meter, signedId, now);
+
+            });
+
+        }
 
         #endregion
 
@@ -219,8 +376,8 @@ namespace cloud.charging.open.ChargingStation
 
             }
 
-            if (wh is Decimal value)
-                QueueTariffChanged(SignedId, at, value);
+            if (TransactionOfSigned(SignedId) is String transactionId)
+                QueueTariffChanged(transactionId, at, wh, plan.Tariff.Id);
 
             await PlanTariffChange(meter, SignedId, Change);
 
@@ -228,17 +385,34 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) QueueTariffChanged(SignedId, At, Wh)
+        #region (private) TransactionOfSigned(SignedId)
 
         /// <summary>
-        /// Tell the owner of the transaction of a signed session that the
-        /// price of energy changed: a TransactionEvent Updated with the trigger
-        /// reason TariffChanged in OCPP 2.1, a MeterValues in OCPP 1.6 - with
-        /// the reading at the change.
+        /// The id of the running transaction of a signed session.
         /// </summary>
-        private void QueueTariffChanged(String          SignedId,
-                                        DateTimeOffset  At,
-                                        Decimal         Wh)
+        private String? TransactionOfSigned(String SignedId)
+        {
+            lock (transactionsLock)
+            {
+                return Transactions.Running.FirstOrDefault(transaction => transaction.SignedSession == SignedId)?.Id;
+            }
+        }
+
+        #endregion
+
+        #region (private) QueueTariffChanged(TransactionId, At, Wh, TariffId)
+
+        /// <summary>
+        /// Tell the owner of a running transaction that the price of energy
+        /// changed: a TransactionEvent Updated with the trigger reason
+        /// TariffChanged and the id of the tariff in OCPP 2.1, a MeterValues in
+        /// OCPP 1.6 - with the reading at the change, where there is one; OCPP
+        /// 1.6 is told nothing without one.
+        /// </summary>
+        private void QueueTariffChanged(String               TransactionId,
+                                        DateTimeOffset       At,
+                                        Decimal?             Wh,
+                                        OCPPv2_1.Tariff_Id?  TariffId)
         {
 
             try
@@ -247,7 +421,7 @@ namespace cloud.charging.open.ChargingStation
                 lock (transactionsLock)
                 {
 
-                    if (Transactions.Running.FirstOrDefault(transaction => transaction.SignedSession == SignedId) is not StationTransaction transaction)
+                    if (Transactions.Of(TransactionId) is not StationTransaction { IsRunning: true } transaction)
                         return;
 
                     if (OwnerOf(transaction) is not (String peer, ConnectionEntry connection))
@@ -267,18 +441,26 @@ namespace cloud.charging.open.ChargingStation
                                       new JProperty("timestamp",    StationTransaction.Moment(At)),
                                       new JProperty("evse",         counted.EVSE),
                                       new JProperty("connector",    counted.Connector),
-                                      new JProperty("sampled",      new JArray(
-                                                                        new JObject(
-                                                                            new JProperty("measurand",  "Energy.Active.Import.Register"),
-                                                                            new JProperty("value",      Wh),
-                                                                            new JProperty("unit",       "Wh"),
-                                                                            new JProperty("context",    "Other")
-                                                                        )
-                                                                    ))
+                                      new JProperty("sampled",      Wh is Decimal value
+                                                                        ? new JArray(
+                                                                              new JObject(
+                                                                                  new JProperty("measurand",  "Energy.Active.Import.Register"),
+                                                                                  new JProperty("value",      value),
+                                                                                  new JProperty("unit",       "Wh"),
+                                                                                  new JProperty("context",    "Other")
+                                                                              )
+                                                                          )
+                                                                        : new JArray())
                                   );
 
+                    if (TariffId is OCPPv2_1.Tariff_Id tariffId)
+                        payload["tariffId"] = tariffId.ToString();
+
                     if (connection.OCPPVersion == OCPPVersion.OCPP1_6)
-                        _ = cs01.QueueAsync(MeterValuesKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+                    {
+                        if (Wh is not null)
+                            _ = cs01.QueueAsync(MeterValuesKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+                    }
 
                     else
                     {
@@ -293,7 +475,7 @@ namespace cloud.charging.open.ChargingStation
             }
             catch (Exception e)
             {
-                Log.Warning($"The change of the price of energy of the signed session '{SignedId}' could not be told: {e.Message}", "ocpp", "transactions");
+                Log.Warning($"The change of the price of energy of transaction '{TransactionId}' could not be told: {e.Message}", "ocpp", "transactions");
             }
 
         }
