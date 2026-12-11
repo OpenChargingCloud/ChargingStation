@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -26,6 +27,7 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
@@ -1206,6 +1208,104 @@ namespace cloud.charging.open.ChargingStation.Tests
                             "The pin was changed by a server that showed another key.");
 
             });
+
+        }
+
+        #endregion
+
+        #region AKeyItsSSHFPRecordsDoNotNameYet_IsTriedAgain_AndFollowedOnceTheyDo()
+
+        /// <summary>
+        /// A CSMS that shows a new host key before its SSHFP records name it -
+        /// a key rotated while its records have not reached the name servers
+        /// yet - is not believed, but not for good where the connection follows
+        /// its records: it is tried again, the records looked up again before
+        /// every attempt, and the key is followed once they name it (white
+        /// paper "SSH Host Key Fingerprints in the DNS", section 6; Achim,
+        /// 2026-12-11). Before, the first such refusal was final.
+        /// </summary>
+        [Test]
+        public async Task AKeyItsSSHFPRecordsDoNotNameYet_IsTriedAgain_AndFollowedOnceTheyDo()
+        {
+
+            const String name = "csms.test";
+
+            var before  = SshHostKey.GenerateEd25519();
+            var record  = (ISshHostKey Key) => new SSHFP(DomainName.Parse(name + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5),
+                                                         SSHFP_Algorithm.Ed25519, SSHFP_FingerprintType.SHA256, SHA256.HashData(Key.PublicKeyBlob));
+
+            var zone    = new InMemoryDNSZone().
+                              Add(new SOA(DomainName.        Parse(name + "."),
+                                          DNSQueryClasses.IN,
+                                          TimeSpan.          FromHours(1),
+                                          DomainName.        Parse("ns." + name + "."),
+                                          SimpleEMailAddress.Parse("hostmaster@" + name),
+                                          1,
+                                          TimeSpan.          FromHours(1),
+                                          TimeSpan.          FromMinutes(15),
+                                          TimeSpan.          FromDays(7),
+                                          TimeSpan.          FromMinutes(3))).
+                              Add(new A(DomainName.Parse(name + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Localhost)).
+                              Add([ record(before) ]);
+
+            var dns     = new DNSServer(new AuthoritativeDNSRequestHandler(zone),
+                                        new DNSServerOptions {
+                                            EnableUDPUnicast    = false,
+                                            EnableUDPMulticast  = false,
+                                            EnableTCPUnicast    = true,
+                                            TCPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0))
+                                        });
+
+            await dns.Start();
+
+            try
+            {
+
+                String? error;
+
+                Assert.That(station!.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                                   { "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{dns.ActiveTCPUnicastSocket!.Value.Port}}, "transport": "TCP", "queryTimeoutSeconds": 3 } ],
+                                                                     "maxRetries": 0 }
+                                                                   """), out error),
+                            Is.True, error);
+
+                TheStationsNameServersKnow(name);
+
+                // Held to the key it adopted from the records before, and
+                // following them - at Any, as the records come over TCP.
+                Assert.That(station.Connections.TryAddConnection(I18NString.Create("CSMS over SSH"), URL.Parse($"ssh://cs001@{name}:{csms!.Port}"), "CSMS", true, null, null,
+                                                                 out var id, out error,
+                                                                 SshFP: new SshFPSettings("any", "follow", true, [ SshFingerprint.Sha256(before.PublicKeyBlob) ])),
+                            Is.True, error);
+
+                await Start();
+
+                await Until(() => SaidOf(id!).Contains("looked up again before it is tried again"),
+                            "Not believing the CSMS, for now", () => SaidOf(id!));
+
+                Assert.Multiple(() => {
+                    Assert.That(station.ConnectionStates[id!].Status, Is.Not.EqualTo(ConnectionStatus.Refused), SaidOf(id!));
+                    Assert.That(SaidOf(id!),                         Does.Contain(csms.Fingerprint).And.Not.Contain("that answer is final"));
+                    Assert.That(csms.Logins,                         Is.Empty, "The station signed in to a server it did not believe.");
+                });
+
+                // The records of the new key reach the name server.
+                zone.Remove(DNSServiceName.Parse(name + "."), DNSResourceRecordTypes.SSHFP);
+                zone.Add([ record(csms.HostKey) ]);
+
+                await Until(() => station.ConnectionStates.TryGetValue(id!, out var state) && state.Status == ConnectionStatus.Connected,
+                            "Following the records once they name the key", () => SaidOf(id!));
+
+                await Until(() => station.Connections.Connections.Single().SshFPHostKeyPins.SequenceEqual([ csms.Fingerprint ]),
+                            "Writing the key followed down", () => String.Join(", ", station.Connections.Connections.Single().SshFPHostKeyPins));
+
+                Assert.That(csms.Logins, Is.Not.Empty);
+
+            }
+            finally
+            {
+                await dns.Stop();
+            }
 
         }
 
