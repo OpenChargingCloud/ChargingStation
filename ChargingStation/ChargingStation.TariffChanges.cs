@@ -144,7 +144,7 @@ namespace cloud.charging.open.ChargingStation
                 return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
                            Request,
                            OCPPv2_1.TariffChangeStatus.NoCurrencyChange,
-                           new OCPPv2_1.StatusInfo("NoCurrencyChange", $"Transaction '{id}' is charged in {before.Currency}, not in {Request.Tariff.Currency}.")
+                           new OCPPv2_1.StatusInfo("NoCurrencyChange", $"Transaction '{id}' is charged in {before.Currency.ISOCode}, not in {Request.Tariff.Currency.ISOCode}.")
                        );
 
             // Those of transactions no longer running go.
