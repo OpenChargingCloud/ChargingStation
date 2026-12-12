@@ -91,6 +91,11 @@ namespace cloud.charging.open.ChargingStation.Tests
         private readonly ConcurrentQueue<(String Type, String TechInfo)>  events  = new ();
 
         /// <summary>
+        /// The types of the SecurityEventNotifications the CSMS nodes were sent.
+        /// </summary>
+        private readonly ConcurrentQueue<String>                          toldTheCSMS  = new ();
+
+        /// <summary>
         /// The servers of the nodes that answer every upgrade 409.
         /// </summary>
         private readonly ConcurrentBag<OCPPWebSocketServer>               refusing  = [];
@@ -113,6 +118,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             directory = TestStations.TemporaryDirectory("dns-push-move");
             boots     = 0;
             events.Clear();
+            toldTheCSMS.Clear();
             refusing.Clear();
 
             (zone, nameServerPort) = await NameServer();
@@ -253,6 +259,11 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             node.OCPP.IN.OnBootNotificationRequestReceived += (timestamp, sender, connection, request, cancellationToken) => {
                 Interlocked.Increment(ref boots);
+                return Task.CompletedTask;
+            };
+
+            node.OCPP.IN.OnSecurityEventNotificationRequestReceived += (timestamp, sender, connection, request, cancellationToken) => {
+                toldTheCSMS.Enqueue(request.Type.ToString());
                 return Task.CompletedTask;
             };
 
@@ -598,6 +609,48 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(station!.OutboundConnections[connection],  Does.StartWith("Connected"));
                 Assert.That(EventsOf("DNSPushMovedTarget"),       Is.Empty);
                 Assert.That(EventsOf("DNSChangeMoveFailed"),      Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region O15_AValidatedZone_WithoutASetClock_MovesNothing_AndTheCSMSIsToldDNSChangeBogus()
+
+        /// <summary>
+        /// O14/O15 ("DNS Push in Operation", sections 4.3 and 4.4): example.org is a zone the
+        /// station validates, and no time server has set its clock - no signature can be
+        /// judged. A push removes the address it is connected to: it does not move, says
+        /// DNSChangeBogus once, and the CSMS is told it as a security event.
+        /// </summary>
+        [Test]
+        public async Task O15_AValidatedZone_WithoutASetClock_MovesNothing_AndTheCSMSIsToldDNSChangeBogus()
+        {
+
+            await AStation(new DNSChangeSettings(OnDNSChange.MoveOnRemoval, 0, null, null));
+
+            Assert.That(station!.TryUpdateDNSConfiguration(JObject.Parse("""{ "dnssec": { "validateZones": [ "example.org" ] } }"""), out var error),
+                        Is.True, error);
+
+            Assert.That(station.DNSSECStatus,                                         Is.EqualTo(DNSSECStatuses.NoTime));
+
+            var from = ConnectedTo()!;
+
+            zone!.Set(A(Other(from)));
+
+            Assert.That(await Within(() => EventsOf("DNSChangeBogus").Length == 1 && toldTheCSMS.Contains("DNSChangeBogus")),
+                        Is.True, $"no DNSChangeBogus: events {String.Join("; ", events)}, the CSMS told {String.Join(", ", toldTheCSMS)}");
+
+            // Given the time a move would take.
+            await Task.Delay(1000);
+
+            Assert.Multiple(() => {
+                Assert.That(EventsOf("DNSChangeBogus")[0],                            Does.StartWith("csms.example.org: Indeterminate"));
+                Assert.That(ConnectedTo(),                                            Is.EqualTo(from), "it moved");
+                Assert.That(EventsOf("DNSPushMovedTarget"),                           Is.Empty);
+                Assert.That(station.OutboundConnections[connection],                  Does.StartWith("Connected"));
+                Assert.That(station.DNSConfigurationJSON().Value<String>("dnssecStatus"), Is.EqualTo("NoTime"));
+                Assert.That(boots,                                                    Is.EqualTo(1));
             });
 
         }
