@@ -69,8 +69,6 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         private const           String          EMSP     = "DE*GDF";
 
-        private static readonly SecureRandom    random   = new ();
-        private static          Int64           serial   = 1;
 
         #endregion
 
@@ -136,54 +134,24 @@ namespace cloud.charging.open.ChargingStation.Tests
         #endregion
 
 
-        #region (private) Issuer / MakeIssuer(NotAfter) / SignedList(...)
-
-        private sealed record Issuer(AsymmetricKeyParameter  PrivateKey,
-                                     String                  PEM,
-                                     String                  KeyIdHex);
+        #region (private) MakeIssuer(NotAfter) / SignedList(...)
 
         /// <summary>
-        /// A ticket issuer of ES256: its key, its certificate as PEM, and its
-        /// kid - the SHA-256 of the certificate - as hex.
+        /// A ticket issuer of DE*GDF, of ES256: its key, its certificate as PEM,
+        /// and its kid - the SHA-256 of the certificate - as hex.
         /// </summary>
-        private static Issuer MakeIssuer(DateTimeOffset? NotAfter = null)
-        {
-
-            var generator     = new ECKeyPairGenerator("EC");
-            generator.Init(new ECKeyGenerationParameters(SecObjectIdentifiers.SecP256r1, random));
-            var pair          = generator.GenerateKeyPair();
-
-            var name          = new X509Name($"CN=Ticket issuer of {EMSP}");
-            var generator509  = new X509V3CertificateGenerator();
-            generator509.SetSerialNumber          (BigInteger.ValueOf(Interlocked.Increment(ref serial)));
-            generator509.SetIssuerDN              (name);
-            generator509.SetSubjectDN             (name);
-            generator509.SetNotBefore             (DateTime.UtcNow.AddDays(-1));
-            generator509.SetNotAfter              ((NotAfter ?? DateTimeOffset.UtcNow.AddYears(1)).UtcDateTime);
-            generator509.SetSubjectPublicKeyInfo  (SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(pair.Public));
-
-            var der           = generator509.Generate(new Asn1SignatureFactory("SHA256WITHECDSA", pair.Private, random)).GetEncoded();
-
-            return new Issuer(pair.Private,
-                              "-----BEGIN CERTIFICATE-----\n" +
-                              Convert.ToBase64String(der, Base64FormattingOptions.InsertLineBreaks) +
-                              "\n-----END CERTIFICATE-----\n",
-                              Convert.ToHexString(SHA256.HashData(der)));
-
-        }
+        private static TestTicketIssuer MakeIssuer(DateTimeOffset? NotAfter = null)
+            => TestTickets.MakeIssuer(EMSP, NotAfter);
 
         /// <summary>
-        /// A status list of DE*GDF, signed by the given issuer: signed the given
-        /// time ago - an hour unless told -, believed for a day from then.
+        /// A status list of DE*GDF, signed by the given issuer at the given
+        /// time, believed for a day from then.
         /// </summary>
-        private static Byte[] SignedList(Issuer           SignedBy,
-                                         DateTimeOffset   IssuedAt,
-                                         params Byte[][]  Revoked)
+        private static Byte[] SignedList(TestTicketIssuer  SignedBy,
+                                         DateTimeOffset    IssuedAt,
+                                         params Byte[][]   Revoked)
 
-            => COSESign.Sign(new TicketStatusList(EMSP, IssuedAt, IssuedAt.AddDays(1), TicketStatusList.Sorted(Revoked)).Encode(),
-                             SignedBy.PrivateKey,
-                             ChargingTicket.SignatureHeader(COSEAlgorithm.ES256, Convert.FromHexString(SignedBy.KeyIdHex)),
-                             BodyProtectedHeader: new COSEHeaders((COSEHeaderLabel.ContentType, CBORValue.FromText(TicketStatusList.ContentType)))).ToByteArray();
+            => TestTickets.SignedList(SignedBy, IssuedAt, Revoked);
 
         /// <summary>
         /// A time a status list is signed at: whole seconds, as CBOR carries
@@ -254,7 +222,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                                                            ))))
                          ));
 
-        private static (String, String, String) Given(Issuer Issuer)
+        private static (String, String, String) Given(TestTicketIssuer Issuer)
             => ("ES256", Issuer.KeyIdHex, Issuer.PEM);
 
         private static Task<JObject> SetStatus(CSMS    CSMS,

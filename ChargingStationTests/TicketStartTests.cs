@@ -74,11 +74,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         private const           String          EVSE1   = "DE*GEF*E2*1";
         private const           String          EVSE2   = "DE*GEF*E2*2";
 
-        private static readonly SecureRandom    random  = new ();
-        private static          Int64           serial  = 1;
-
         private MovableClock    clock   = new (DateTimeOffset.UtcNow);
-        private Issuer          issuer  = null!;
+        private TestTicketIssuer  issuer  = null!;
 
         #endregion
 
@@ -142,117 +139,43 @@ namespace cloud.charging.open.ChargingStation.Tests
         #endregion
 
 
-        #region (private) Issuer / Ticket / MakeIssuer() / MakeTicket(...) / StartOf(...) / SignedList(...)
-
-        private sealed record Issuer(AsymmetricKeyParameter  PrivateKey,
-                                     String                  PEM,
-                                     String                  KeyIdHex);
-
-        private sealed record Ticket(Byte[]                  Bytes,
-                                     ChargingTicket          Payload,
-                                     AsymmetricKeyParameter  Key)
-        {
-            public String IdToken
-                => OfflineTicketCheck.IdTokenOf(Payload.Id);
-        }
+        #region (private) MakeIssuer() / MakeTicket(...) / StartOf(...) / SignedList(...) / WholeSeconds(...)
 
         /// <summary>
         /// A ticket issuer of DE*GDF, of ES256.
         /// </summary>
-        private static Issuer MakeIssuer()
-        {
-
-            var generator     = new ECKeyPairGenerator("EC");
-            generator.Init(new ECKeyGenerationParameters(SecObjectIdentifiers.SecP256r1, random));
-            var pair          = generator.GenerateKeyPair();
-
-            var name          = new X509Name($"CN=Ticket issuer of {EMSP}");
-            var generator509  = new X509V3CertificateGenerator();
-            generator509.SetSerialNumber          (BigInteger.ValueOf(Interlocked.Increment(ref serial)));
-            generator509.SetIssuerDN              (name);
-            generator509.SetSubjectDN             (name);
-            generator509.SetNotBefore             (DateTime.UtcNow.AddDays(-1));
-            generator509.SetNotAfter              (DateTime.UtcNow.AddYears(1));
-            generator509.SetSubjectPublicKeyInfo  (SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(pair.Public));
-
-            var der           = generator509.Generate(new Asn1SignatureFactory("SHA256WITHECDSA", pair.Private, random)).GetEncoded();
-
-            return new Issuer(pair.Private,
-                              "-----BEGIN CERTIFICATE-----\n" +
-                              Convert.ToBase64String(der, Base64FormattingOptions.InsertLineBreaks) +
-                              "\n-----END CERTIFICATE-----\n",
-                              Convert.ToHexString(SHA256.HashData(der)));
-
-        }
+        private static TestTicketIssuer MakeIssuer()
+            => TestTickets.MakeIssuer(EMSP);
 
         /// <summary>
         /// A ticket of DE*GDF as it issues one: its own key of ES256, signed by
         /// it and by the issuer; good from an hour ago for a week.
         /// </summary>
-        private Ticket MakeTicket(Decimal?  KW       = null,
-                                  UInt32?   Minutes  = 120,
-                                  Decimal?  KWh      = 20)
-        {
+        private TestTicket MakeTicket(Decimal?  KW       = null,
+                                      UInt32?   Minutes  = 120,
+                                      Decimal?  KWh      = 20)
 
-            var generator  = new ECKeyPairGenerator("EC");
-            generator.Init(new ECKeyGenerationParameters(SecObjectIdentifiers.SecP256r1, random));
-            var pair       = generator.GenerateKeyPair();
-
-            var payload    = new ChargingTicket(Id:          RandomNumberGenerator.GetBytes(16),
-                                                EMSP:        EMSP,
-                                                Key:         COSEKey.From((ECPrivateKeyParameters) pair.Private).ToPublicCOSEKey(),
-                                                NotBefore:   WholeSeconds(clock.Now.AddHours(-1)),
-                                                NotAfter:    WholeSeconds(clock.Now.AddDays(7)),
-                                                MaxKW:       KW,
-                                                MaxMinutes:  Minutes,
-                                                MaxKWh:      KWh,
-                                                Version:     3);
-
-            var message    = COSESign.Sign(payload.Encode(),
-                                           pair.Private,
-                                           ChargingTicket.SignatureHeader(COSEAlgorithm.ES256, ChargingTicket.TicketKeyId),
-                                           BodyProtectedHeader: ChargingTicket.BodyHeader).
-                                      AddSignature(issuer.PrivateKey,
-                                                   ChargingTicket.SignatureHeader(COSEAlgorithm.ES256, Convert.FromHexString(issuer.KeyIdHex)));
-
-            return new Ticket(message.ToByteArray(), payload, pair.Private);
-
-        }
+            => TestTickets.MakeTicket(issuer, clock.Now, KW, Minutes, KWh);
 
         /// <summary>
         /// A start request of version 2 for the given ticket at the given EVSE,
         /// with the given challenge, signed by the ticket's key.
         /// </summary>
-        private Byte[] StartOf(Ticket  Ticket,
-                               Byte[]  Challenge,
-                               String  EVSE = EVSE1)
+        private Byte[] StartOf(TestTicket  Ticket,
+                               Byte[]      Challenge,
+                               String      EVSE = EVSE1)
 
-            => COSESign.Sign(CBORValue.FromMap([
-                                 new ("typ",        TicketRequest.StartType),
-                                 new ("v",          2L),
-                                 new ("ticket",     SHA256.HashData(Ticket.Bytes)),
-                                 new ("evse",       EVSE),
-                                 new ("at",         clock.Now.ToUnixTimeSeconds()),
-                                 new ("nonce",      RandomNumberGenerator.GetBytes(16)),
-                                 new ("challenge",  Challenge)
-                             ]).ToByteArray(),
-                             Ticket.Key,
-                             ChargingTicket.SignatureHeader(COSEAlgorithm.ES256, ChargingTicket.TicketKeyId),
-                             BodyProtectedHeader: new COSEHeaders((COSEHeaderLabel.ContentType, CBORValue.FromText(TicketRequest.StartContentType)))).ToByteArray();
+            => TestTickets.StartOf(Ticket, Challenge, EVSE, clock.Now);
 
         /// <summary>
         /// A status list of DE*GDF, signed by the issuer at the given time,
         /// believed for a day from then.
         /// </summary>
         private Byte[] SignedList(DateTimeOffset IssuedAt)
-
-            => COSESign.Sign(new TicketStatusList(EMSP, IssuedAt, IssuedAt.AddDays(1), TicketStatusList.Sorted([])).Encode(),
-                             issuer.PrivateKey,
-                             ChargingTicket.SignatureHeader(COSEAlgorithm.ES256, Convert.FromHexString(issuer.KeyIdHex)),
-                             BodyProtectedHeader: new COSEHeaders((COSEHeaderLabel.ContentType, CBORValue.FromText(TicketStatusList.ContentType)))).ToByteArray();
+            => TestTickets.SignedList(issuer, IssuedAt);
 
         private static DateTimeOffset WholeSeconds(DateTimeOffset Time)
-            => DateTimeOffset.FromUnixTimeSeconds(Time.ToUnixTimeSeconds());
+            => TestTickets.WholeSeconds(Time);
 
         #endregion
 
@@ -277,7 +200,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// Hand the given ticket over at the given EVSE, with a challenge just
         /// given.
         /// </summary>
-        private TicketStart Start(Ticket            Ticket,
+        private TicketStart Start(TestTicket        Ticket,
                                   String            EVSE     = EVSE1,
                                   ChargingStation?  At       = null)
         {
