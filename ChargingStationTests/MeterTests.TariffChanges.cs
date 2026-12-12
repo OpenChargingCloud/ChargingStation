@@ -131,6 +131,16 @@ namespace cloud.charging.open.ChargingStation.Tests
         private static async Task<String?> ChangeTariff(CSMS             CSMS,
                                                         String           TransactionId,
                                                         OCPPv2_1.Tariff  Tariff)
+
+            => (await ChangeTariffAnswer(CSMS, TransactionId, Tariff))?["status"]?.Value<String>();
+
+        /// <summary>
+        /// The whole answer of the station to a new tariff: its status, and
+        /// why, if it says.
+        /// </summary>
+        private static async Task<JToken?> ChangeTariffAnswer(CSMS             CSMS,
+                                                              String           TransactionId,
+                                                              OCPPv2_1.Tariff  Tariff)
         {
 
             var id = Guid.NewGuid().ToString();
@@ -147,7 +157,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.That(answer,                     Is.Not.Null,  "the station did not answer the ChangeTransactionTariff");
             Assert.That(answer![0].Value<Int32>(),  Is.EqualTo(3), "the station refused the ChangeTransactionTariff: " + answer.ToString(Newtonsoft.Json.Formatting.None));
 
-            return answer[2]?["status"]?.Value<String>();
+            return answer[2];
 
         }
 
@@ -405,12 +415,13 @@ namespace cloud.charging.open.ChargingStation.Tests
             var transaction  = Started(csms)!;
 
             var notHere      = await ChangeTariff(csms, "NOT-HERE",   Given("NEW"));
-            var dollars      = await ChangeTariff(csms, transaction,  Given("USD", Currency: Currency.USD));
+            var dollars      = await ChangeTariffAnswer(csms, transaction,  Given("USD", Currency: Currency.USD));
             var taken        = await ChangeTariff(csms, transaction,  Given("NEW"));
 
             Assert.Multiple(() => {
                 Assert.That(notHere,  Is.EqualTo("TxNotFound"));
-                Assert.That(dollars,  Is.EqualTo("NoCurrencyChange"));
+                Assert.That(dollars?["status"]?.Value<String>(),                        Is.EqualTo("NoCurrencyChange"));
+                Assert.That(dollars?["statusInfo"]?["additionalInfo"]?.Value<String>(),  Is.EqualTo($"Transaction '{transaction}' is charged in EUR, not in USD."));
                 Assert.That(taken,    Is.EqualTo("Accepted"));
             });
 
