@@ -26,7 +26,10 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
+using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.Serving;
+using cloud.charging.open.protocols.OCPP.Node;
 
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Meters;
@@ -163,7 +166,13 @@ namespace cloud.charging.open.ChargingStation
         /// The transactions of this station: the running ones, and the ended
         /// ones as long as a queue may hold a message of them.
         /// </summary>
-        public TransactionStore  Transactions  { get; }
+        public TransactionStore        Transactions            { get; }
+
+        /// <summary>
+        /// Where a back end told copies of a transaction said something else
+        /// of its token than the owner, kept for thirty days.
+        /// </summary>
+        public TokenStatusDifferences  TokenStatusDifferences  { get; }
 
         #endregion
 
@@ -216,16 +225,28 @@ namespace cloud.charging.open.ChargingStation
                     if (owner is not null)
                         QueueStart(transaction.Id, owner.Value.Peer, owner.Value.Connection);
 
+                    // Copies, to every other back end that may be told them
+                    // now: a back end allowed them later gets none of this
+                    // transaction, as its first message of one is always its
+                    // start (Node-Connections-Concept.md 3.6.10, point 6).
+                    foreach (var (peer, connection) in CopiesFor(owner?.Peer))
+                        QueueStart(transaction.Id, peer, connection);
+
                     // Its meter values while it runs, where the station is set
                     // to tell them - see ChargingStation.MeterValues.cs.
                     StartSampling(transaction);
 
                 }
 
+                var copies = Transactions.Of(transaction.Id)?.Copies.ToArray() ?? [];
+
                 Log.Info(
-                    owner is null
-                        ? $"EVSE {EVSEId}: transaction {transaction.Id} began; this station has no back end to tell."
-                        : $"EVSE {EVSEId}: transaction {transaction.Id} began, owned by {owner.Value.Peer}.",
+                    (owner is null
+                         ? $"EVSE {EVSEId}: transaction {transaction.Id} began; this station has no back end to tell."
+                         : $"EVSE {EVSEId}: transaction {transaction.Id} began, owned by {owner.Value.Peer}.") +
+                    (copies.Length > 0
+                         ? $" Copies go to {String.Join(", ", copies)}."
+                         : ""),
                     "ocpp", "transactions"
                 );
 
@@ -330,6 +351,11 @@ namespace cloud.charging.open.ChargingStation
                     if (OwnerOf(transaction) is (String peer, ConnectionEntry connection))
                         QueueEnd(transaction.Id, peer, connection);
 
+                    // And to every back end told copies of it.
+                    foreach (var copy in Transactions.Of(transaction.Id)?.Copies.ToArray() ?? [])
+                        if (CopyConnectionOf(transaction.Id, copy) is ConnectionEntry copyConnection)
+                            QueueEnd(transaction.Id, copy, copyConnection);
+
                     var ended = Transactions.Change(transaction.Id, current => current with { EndQueued = true }, TimeProvider.GetUtcNow());
 
                     Log.Info($"EVSE {transaction.EVSE}: transaction {transaction.Id} ended ({transaction.StopReason}).", "ocpp", "transactions");
@@ -396,14 +422,39 @@ namespace cloud.charging.open.ChargingStation
         /// The primary back end of OCPP now, as its peer and the connection that
         /// is the primary; null where there is none.
         /// </summary>
+        /// <remarks>
+        /// The peer whose role is the primary's. Where none is, the back end in
+        /// charge of a node of a version by its oldest connection - of OCPP 2.1
+        /// first, as everywhere in this station. With a station connected over
+        /// both versions - a migration from OCPP 1.6 to 2.1 -, the node of the
+        /// other version has a back end in charge of it as well, which is no
+        /// owner of a transaction: it is told copies, where it may.
+        /// </remarks>
         private (String Peer, ConnectionEntry Connection)? PrimaryNow()
         {
 
-            foreach (var connection in Connections.Connections)
-                if (connection.Use == ConnectionUse.OCPP && IsPrimary(connection))
-                    return (Connections.PeerOf(connection.Id)?.Id ?? connection.Id, connection);
+            ConnectionEntry? inCharge21 = null;
+            ConnectionEntry? inCharge16 = null;
 
-            return null;
+            foreach (var connection in Connections.Connections)
+            {
+
+                if (connection.Use != ConnectionUse.OCPP || !IsPrimary(connection))
+                    continue;
+
+                if (Connections.PeerOf(connection.Id) is PeerEntry { Role: PeerRole.Primary } primary)
+                    return (primary.Id, connection);
+
+                if (connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                    inCharge16 ??= connection;
+                else
+                    inCharge21 ??= connection;
+
+            }
+
+            return (inCharge21 ?? inCharge16) is ConnectionEntry inCharge
+                       ? (Connections.PeerOf(inCharge.Id)?.Id ?? inCharge.Id, inCharge)
+                       : null;
 
         }
 
@@ -452,6 +503,77 @@ namespace cloud.charging.open.ChargingStation
                     : cs02.QueueSecurityEventAsync(OCPPv2_1.SecurityEventType.Parse(TransactionOwnerRemoved), why, Destination: destination);
 
             return (peer, connection);
+
+        }
+
+        #endregion
+
+        #region (private) CopiesFor(Owner) / CopyConnectionOf(TransactionId, Peer)
+
+        /// <summary>
+        /// The back ends that are told copies of a transaction beginning now,
+        /// with the connection each is told over: every peer over OCPP but its
+        /// owner whose rights let it be sent the start of a transaction in the
+        /// version it speaks - a TransactionEvent of OCPP 2.1, a StartTransaction
+        /// of OCPP 1.6 -, as the presets of a successor and an observer do
+        /// (Node-Connections-Concept.md 3.6.2 and 3.6.10, round T2). A peer that
+        /// is turned off gets none.
+        /// </summary>
+        /// <remarks>
+        /// Asked quietly: a peer that may not be told copies is no refusal to be
+        /// said in the log at every transaction. The gate of its queue asks
+        /// again when a copy is queued for it.
+        /// </remarks>
+        /// <param name="Owner">The owner of the transaction, which is told of it as its owner.</param>
+        private IReadOnlyList<(String Peer, ConnectionEntry Connection)> CopiesFor(String? Owner)
+        {
+
+            var copies   = new List<(String, ConnectionEntry)>();
+            var catalog  = ConnectingOf(ConnectionUse.OCPP).Actions;
+
+            foreach (var peer in Connections.Peers)
+            {
+
+                if (peer.Id == Owner || !peer.Enabled)
+                    continue;
+
+                var connections = ConnectionsOf(peer.Id);
+
+                if (connections.Count == 0)
+                    continue;
+
+                var connection  = connections[0];
+                var start       = connection.OCPPVersion == OCPPVersion.OCPP1_6
+                                      ? StartTransactionKind
+                                      : TransactionEventKind;
+
+                if (Connections.PeerProfileOf(peer).WhyNot(catalog, start, null, MessageDirection.Out, connection.Id, peer.Id) is null)
+                    copies.Add((peer.Id, connection));
+
+            }
+
+            return copies;
+
+        }
+
+        /// <summary>
+        /// The connection a back end told copies of a transaction is told the
+        /// rest over; null where it is no longer a peer of this station - then
+        /// the rest of the transaction is dropped for it. Called with the
+        /// transactions locked.
+        /// </summary>
+        private ConnectionEntry? CopyConnectionOf(String  TransactionId,
+                                                  String  Peer)
+        {
+
+            var connections = ConnectionsOf(Peer);
+
+            if (connections.Count > 0)
+                return connections[0];
+
+            DropFor(TransactionId, Peer, "it is no longer a peer of this station");
+
+            return null;
 
         }
 
@@ -526,10 +648,38 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// The queue a message for the back end of the given connection goes
         /// into: the node's own, kept on disk, where it is the primary; one of
-        /// its own otherwise.
+        /// its own otherwise - which waits until that back end accepted this
+        /// station, as the primary's does: a back end is sent nothing but the
+        /// BootNotification before (EVQI Transport 11.4.1). See
+        /// <see cref="WhenAccepted"/>, which lets it go.
         /// </summary>
         private NetworkingNode_Id? DestinationOf(ConnectionEntry Connection)
-            => IsPrimary(Connection) ? null : NextHopOf(Connection);
+        {
+
+            if (IsPrimary(Connection))
+                return null;
+
+            var destination = NextHopOf(Connection);
+
+            if (RegistrationOf(NodeOf(Connection), Connection).State != RegistrationState.Accepted)
+                HoldQueueOf(Connection, destination, true);
+
+            return destination;
+
+        }
+
+        /// <summary>
+        /// Let the queue of a back end other than the primary wait, or go again.
+        /// </summary>
+        private void HoldQueueOf(ConnectionEntry    Connection,
+                                 NetworkingNode_Id  Destination,
+                                 Boolean            Held)
+        {
+            if (Connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                cs01.HoldOfflineQueueFor(Destination, Held);
+            else
+                cs02.HoldOfflineQueueFor(Destination, Held);
+        }
 
         #endregion
 
@@ -680,6 +830,9 @@ namespace cloud.charging.open.ChargingStation
                 return true;
             }
 
+            if (DroppedFor(id, peer))
+                return true;
+
             var started   = eventType == OCPPv2_1.TransactionEvents.Started;
             var updated   = eventType == OCPPv2_1.TransactionEvents.Updated;
             var evse      = payload["evse"]!.Value<Byte>();
@@ -793,10 +946,13 @@ namespace cloud.charging.open.ChargingStation
                                  );
 
             if (response.Result.ResultCode != ResultCode.OK)
-                return false;
+                return started && RefusedByACopy(id, peer, response.Result.ResultCode);
 
             if (started && response.IdTokenInfo is not null)
+            {
                 Counted(id, peer, counted => counted with { TokenStatus = response.IdTokenInfo.Status.ToString() });
+                CompareTokenStatus(id);
+            }
 
             if (!started && !updated)
                 EndTold(id, peer);
@@ -838,6 +994,9 @@ namespace cloud.charging.open.ChargingStation
                 return true;
             }
 
+            if (DroppedFor(id, peer))
+                return true;
+
             // What the meter said, in whole Wh; a station that reads no meter
             // has nothing else to say for the reading OCPP 1.6 asks for.
             var meter_Wh = payload["meter_Wh"]?.Type is JTokenType.Float or JTokenType.Integer
@@ -873,12 +1032,14 @@ namespace cloud.charging.open.ChargingStation
                                     );
 
                 if (started.Result.ResultCode != ResultCode.OK)
-                    return false;
+                    return RefusedByACopy(id, peer, started.Result.ResultCode);
 
                 Counted(id, peer, counted => counted with {
                                                  TransactionId16  = started.TransactionId.Value,
                                                  TokenStatus      = started.IdTagInfo.Status.ToString()
                                              });
+
+                CompareTokenStatus(id);
 
                 return true;
 
@@ -961,13 +1122,14 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) EndTold(TransactionId, Peer)
+        #region (private) EndTold(TransactionId, Peer) / DropFor(TransactionId, Peer, Why) / DroppedFor(TransactionId, Peer)
 
         /// <summary>
-        /// The end of a transaction was taken by the back end it is owned by:
-        /// nothing more is told of it, and it is let go of. Kept, it would be
-        /// written anew with every change of every other transaction, for the
-        /// thirty days a queue may hold a message.
+        /// The end of a transaction was taken by a back end - its owner, or one
+        /// told copies of it. Once nothing of it waits for any back end any
+        /// more, it is let go of: kept, it would be written anew with every
+        /// change of every other transaction, for the thirty days a queue may
+        /// hold a message.
         /// </summary>
         private void EndTold(String  TransactionId,
                              String  Peer)
@@ -975,12 +1137,240 @@ namespace cloud.charging.open.ChargingStation
             try
             {
                 lock (transactionsLock)
-                    if (Transactions.Of(TransactionId) is { EndQueued: true } transaction && transaction.Owner == Peer)
-                        Transactions.Forget(TransactionId, TimeProvider.GetUtcNow());
+                {
+                    Transactions.Change(TransactionId, current => current.WithPeer(Peer, current.PeerOf(Peer) with { EndTold = true }), TimeProvider.GetUtcNow());
+                    LetGoWhereDone(TransactionId);
+                }
             }
             catch (Exception e)
             {
                 Log.Warning($"Transaction {TransactionId}, whose end {Peer} took, could not be let go of: {e.Message}", "ocpp", "transactions");
+            }
+        }
+
+        /// <summary>
+        /// Nothing more of a transaction is told to a back end told copies of
+        /// it: it refused its start, or is no longer a peer of this station
+        /// (Node-Connections-Concept.md 3.6.10, point 7). What still waits for
+        /// it in its queue is let go when it comes to be sent.
+        /// </summary>
+        private void DropFor(String  TransactionId,
+                             String  Peer,
+                             String  Why)
+        {
+            try
+            {
+                lock (transactionsLock)
+                {
+
+                    if (Transactions.Of(TransactionId) is not StationTransaction transaction ||
+                        transaction.PeerOf(Peer).Dropped is not null)
+                        return;
+
+                    Transactions.Change(TransactionId, current => current.WithPeer(Peer, current.PeerOf(Peer) with { Dropped = Why }), TimeProvider.GetUtcNow());
+
+                    Log.Notice($"Transaction {TransactionId} of EVSE {transaction.EVSE}: nothing more of it is told to {Peer}, which was told copies of it: {Why}.", "ocpp", "transactions");
+
+                    LetGoWhereDone(TransactionId);
+
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Transaction {TransactionId} could not be dropped for {Peer}: {e.Message}", "ocpp", "transactions");
+            }
+        }
+
+        /// <summary>
+        /// Whether the rest of a transaction was dropped for the given back end:
+        /// a message of it still in that back end's queue is let go.
+        /// </summary>
+        private Boolean DroppedFor(String  TransactionId,
+                                   String  Peer)
+
+            => Transactions.Of(TransactionId)?.PeerOf(Peer).Dropped is not null;
+
+        /// <summary>
+        /// Let go of an ended transaction once every back end it was queued
+        /// for took its end, had it dropped, or is no longer a peer of this
+        /// station. Called with the transactions locked.
+        /// </summary>
+        private void LetGoWhereDone(String TransactionId)
+        {
+
+            if (Transactions.Of(TransactionId) is not { EndQueued: true } transaction)
+                return;
+
+            if (transaction.Peers.All(peer => peer.Value.IsDone || ConnectionsOf(peer.Key).Count == 0))
+                Transactions.Forget(TransactionId, TimeProvider.GetUtcNow());
+
+        }
+
+        #endregion
+
+        #region (private) RefusedByACopy(TransactionId, Peer, ResultCode)
+
+        /// <summary>
+        /// A back end did not take the start of a transaction. Its owner is
+        /// asked again, as long as its queue holds it. A back end told copies
+        /// that refused it has the rest of the transaction dropped for it, and
+        /// the start is let go (Node-Connections-Concept.md 3.6.10, point 7):
+        /// it would otherwise hold up its queue. Answers whether the start is
+        /// let go.
+        /// </summary>
+        /// <remarks>
+        /// Refused is what only an answer says: it does not do the action, may
+        /// not be asked it, or could not read it. A back end not reached, one
+        /// that did not answer in time, and an InternalError - a back end in
+        /// trouble, or a line that broke while sending - are asked again.
+        /// </remarks>
+        private Boolean RefusedByACopy(String      TransactionId,
+                                       String      Peer,
+                                       ResultCode  Code)
+        {
+
+            if (Transactions.Of(TransactionId) is not StationTransaction transaction || transaction.Owner == Peer)
+                return false;
+
+            if (!(Code == ResultCode.NotImplemented               ||
+                  Code == ResultCode.NotSupported                 ||
+                  Code == ResultCode.ProtocolError                ||
+                  Code == ResultCode.SecurityError                ||
+                  Code == ResultCode.FormationViolation           ||
+                  Code == ResultCode.PropertyConstraintViolation  ||
+                  Code == ResultCode.OccurenceConstraintViolation ||
+                  Code == ResultCode.TypeConstraintViolation      ||
+                  Code == ResultCode.GenericError))
+                return false;
+
+            DropFor(TransactionId, Peer, $"it refused its start ({Code})");
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region TokenStatusDifferencesJSON(Peer = null)
+
+        /// <summary>
+        /// Where the back ends told copies of the transactions said something
+        /// else of a token than the owner, in the last thirty days, the newest
+        /// first - of the given peer alone, where one is given.
+        /// </summary>
+        /// <param name="Peer">A peer, to say its differences alone.</param>
+        public JObject TokenStatusDifferencesJSON(String? Peer = null)
+        {
+
+            var differences = TokenStatusDifferences.Since(TimeProvider.GetUtcNow() - TokenStatusDifferences.KeptFor).
+                                                     Where(difference => Peer is null || difference.Peer == Peer || difference.Owner == Peer).
+                                                     ToArray();
+
+            return new JObject(
+                       new JProperty("keptDays",     (Int32) TokenStatusDifferences.KeptFor.TotalDays),
+                       new JProperty("differences",  new JArray(differences.Select(difference => difference.ToJSON())))
+                   );
+
+        }
+
+        #endregion
+
+        #region (override) PeerNotesOf(PeerId)
+
+        /// <summary>
+        /// Where a back end told copies of the transactions said otherwise of a
+        /// token than their owner in the last thirty days: said under it on
+        /// the page of the peers, the five newest in full.
+        /// </summary>
+        /// <param name="PeerId">The peer.</param>
+        public override IReadOnlyList<PeerNote> PeerNotesOf(String PeerId)
+        {
+
+            var differences = TokenStatusDifferences.Since(TimeProvider.GetUtcNow() - TokenStatusDifferences.KeptFor).
+                                                     Where(difference => String.Equals(difference.Peer, PeerId, StringComparison.OrdinalIgnoreCase)).
+                                                     ToArray();
+
+            if (differences.Length == 0)
+                return [];
+
+            var days = (Int32) TokenStatusDifferences.KeptFor.TotalDays;
+
+            return [
+                new PeerNote(
+                    "tokenStatusDifferences",
+                    differences.Length == 1
+                        ? $"Once in the last {days} days, it said otherwise of a token than the owner of the transaction. That changed nothing."
+                        : $"{differences.Length} times in the last {days} days, it said otherwise of a token than the owner of the transaction. That changed nothing.",
+                    [.. differences.Take(5).Select(difference =>
+                        $"{difference.At.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC, EVSE {difference.EVSE}, " +
+                        $"{(difference.Token is not null ? $"token {difference.Token}" : "no token")}: " +
+                        $"{difference.PeerStatus}, where '{difference.Owner}' said {difference.OwnerStatus}")],
+                    $"/transactions/tokenStatusDifferences?peer={Uri.EscapeDataString(PeerId)}"
+                )
+            ];
+
+        }
+
+        #endregion
+
+        #region (private) CompareTokenStatus(TransactionId)
+
+        /// <summary>
+        /// Compare what each back end told copies of a transaction said of its
+        /// token with what its owner said, once both answered its start, and
+        /// keep where they differ (Node-Connections-Concept.md 3.6.10, point
+        /// 9). What a back end told copies says never acts: it is compared,
+        /// and nothing else.
+        /// </summary>
+        private void CompareTokenStatus(String TransactionId)
+        {
+            try
+            {
+                lock (transactionsLock)
+                {
+
+                    if (Transactions.Of(TransactionId) is not StationTransaction transaction ||
+                        transaction.Owner is not String owner                                   ||
+                        transaction.PeerOf(owner).TokenStatus is not String ownerStatus)
+                        return;
+
+                    foreach (var copy in transaction.Copies)
+                    {
+
+                        var counted = transaction.PeerOf(copy);
+
+                        if (counted.Compared || counted.TokenStatus is not String copyStatus)
+                            continue;
+
+                        Transactions.Change(TransactionId, current => current.WithPeer(copy, current.PeerOf(copy) with { Compared = true }), TimeProvider.GetUtcNow());
+
+                        if (String.Equals(ownerStatus, copyStatus, StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        var difference = new TokenStatusDifference(
+                                             TimeProvider.GetUtcNow(),
+                                             transaction.Id,
+                                             transaction.EVSE,
+                                             transaction.TokenType,
+                                             transaction.Token,
+                                             owner,
+                                             ownerStatus,
+                                             copy,
+                                             copyStatus
+                                         );
+
+                        TokenStatusDifferences.Add(difference);
+
+                        Log.Notice($"Transaction {transaction.Id} of EVSE {transaction.EVSE}: its owner {owner} said '{ownerStatus}' of its token, {copy} said '{copyStatus}'. Kept for comparison; it changes nothing.",
+                                   "ocpp", "transactions", "peers");
+
+                    }
+
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The token status of transaction {TransactionId} could not be compared: {e.Message}", "ocpp", "transactions");
             }
         }
 

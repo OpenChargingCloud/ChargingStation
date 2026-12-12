@@ -565,6 +565,15 @@ namespace cloud.charging.open.ChargingStation
                                       unreadable => this.Log.Warning(unreadable, "ocpp", "transactions")
                                   );
 
+            // Where a back end told copies of a transaction said something
+            // else of its token than the owner, beside the configuration.
+            this.TokenStatusDifferences = new TokenStatusDifferences(
+                                              System.IO.Path.Combine(
+                                                  System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.ConfigFile.Path)) ?? ".",
+                                                  TokenStatusDifferences.DefaultDirectoryName
+                                              )
+                                          );
+
             // What it holds of the EMSPs' charging tickets, beside the
             // configuration - see ChargingStation.Tickets.cs.
             this.Tickets        = new TicketStore(

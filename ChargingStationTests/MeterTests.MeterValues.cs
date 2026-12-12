@@ -388,6 +388,93 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region TheMeterValues_AreCopiedToAnObserver_InTheVersionItSpeaks(OwnerVersion)
+
+        /// <summary>
+        /// A second back end, an observer of the other version, is told copies
+        /// of the transactions (Node-Connections-Concept.md, section 3.6.10):
+        /// the samples of the meter as well - the MeterValues of OCPP 1.6 with
+        /// the transactionId its StartTransaction got, TransactionEvents
+        /// "Updated" of OCPP 2.1 counted on from its own "Started".
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task TheMeterValues_AreCopiedToAnObserver_InTheVersionItSpeaks(String OwnerVersion)
+        {
+
+            var secondVersion = OwnerVersion == "2.1" ? "1.6" : "2.1";
+
+            await using var csms    = await RegisteredAndMetered(OwnerVersion);
+            await using var second  = new CSMS { NextTransactionId = 815 };
+
+            Assert.That(Station.Connections.TryAddConnection(I18NString.Create($"An observer of OCPP {secondVersion}"), URL.Parse($"ws://127.0.0.1:{second.Port}/cs001"), "CSMS", true, null, null,
+                                                             out var connection, out var error, OCPPVersion: secondVersion),
+                        Is.True, error);
+
+            _ = Station.SendBootNotifications();
+
+            await Until(() => Station.RegistrationJSON()[secondVersion]?["state"]?.Value<String>() == "Accepted",
+                        () => $"the station did not register with the observer: {Station.OutboundConnections.GetValueOrDefault(connection!)}, {Station.RegistrationJSON().ToString(Formatting.None)}");
+
+            Assert.That(Station.Connections.PeerOf(connection!)?.Role, Is.EqualTo(cloud.charging.open.protocols.WWCP.Node.Connections.PeerRole.Observer));
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => csms.  Requests(OwnerVersion  == "2.1" ? "TransactionEvent" : "StartTransaction").Length >= 1, "the CSMS was not told the transaction began");
+            await Until(() => second.Requests(secondVersion == "2.1" ? "TransactionEvent" : "StartTransaction").Length >= 1, "the observer was not told the transaction began");
+
+            var (interval, _) = await SetOverOCPP(csms, OwnerVersion, "set-1", "1", "Energy.Active.Import.Register");
+
+            Assert.That(interval, Is.EqualTo("Accepted"));
+
+            await Until(() => SamplesAt(second, secondVersion).Length >= 2 && SamplesAt(csms, OwnerVersion).Length >= 2,
+                        () => $"the observer was not told the meter twice: {String.Join(", ", second.Received.Select(message => message.ToString(Formatting.None)))}");
+
+            var samples = SamplesAt(second, secondVersion);
+
+            Assert.Multiple(() => {
+
+                if (secondVersion == "2.1")
+                {
+
+                    var started = (JObject) second.Requests("TransactionEvent")[0][3];
+
+                    Assert.That(started.Value<String>("eventType"),                                Is.EqualTo("Started"));
+                    Assert.That(samples.Select(sample => sample.Value<Int32>("seqNo")),
+                                Is.EqualTo(Enumerable.Range(started.Value<Int32>("seqNo") + 1, samples.Length)),
+                                "the observer's samples are not counted on from its start");
+                    Assert.That(samples.Select(sample => sample["transactionInfo"]?.Value<String>("transactionId")),
+                                Is.All.EqualTo(started["transactionInfo"]?.Value<String>("transactionId")));
+
+                }
+                else
+                    Assert.That(samples.Select(sample => sample.Value<Int64>("transactionId")), Is.All.EqualTo(815),
+                                "the observer's MeterValues do not carry the id its StartTransaction got");
+
+                foreach (var sample in samples)
+                    Assert.That((sample["meterValue"]![0]!["sampledValue"] as JArray)!.OfType<JObject>().Select(value => value.Value<String>("measurand")),
+                                Is.EqualTo(new[] { "Energy.Active.Import.Register" }));
+
+            });
+
+            // The end, to both: nothing of the meter after it.
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => secondVersion == "2.1"
+                                  ? second.Requests("TransactionEvent").Any(request => request[3]?.Value<String>("eventType") == "Ended")
+                                  : second.Requests("StopTransaction").Length >= 1,
+                        "the observer was not told the transaction ended");
+
+            var atTheEnd = SamplesAt(second, secondVersion).Length;
+
+            await Task.Delay(TimeSpan.FromSeconds(2.5));
+
+            Assert.That(SamplesAt(second, secondVersion).Length, Is.EqualTo(atTheEnd), "the observer was told the meter after the transaction ended");
+
+        }
+
+        #endregion
+
         #region TheMeterValuesAreReadByWhoReadsTheMeters_AndChangedByTheInstaller()
 
         /// <summary>

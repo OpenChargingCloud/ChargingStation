@@ -79,6 +79,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             private readonly ConcurrentQueue<(String Action, TimeSpan At)>  arrivals    = new();
             private readonly Stopwatch                                       clock       = Stopwatch.StartNew();
             private readonly ConcurrentDictionary<String, Byte>              refuseOnce  = new();
+            private readonly ConcurrentDictionary<String, String>            refuseAlways = new();
             private          Int32                                           accepted;
 
             public WebSocketServer  Server         { get; }
@@ -180,6 +181,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                 if (refuseOnce.TryRemove(action, out _) || (action == "BootNotification" && BootStatus is null))
                     return new JArray(4, Request[1], "InternalError", "Refused by the test CSMS.", new JObject());
 
+                if (refuseAlways.TryGetValue(action, out var errorCode))
+                    return new JArray(4, Request[1], errorCode, "Not done by the test CSMS.", new JObject());
+
                 return new JArray(3, Request[1], action switch {
 
                            "BootNotification"  => new JObject(
@@ -228,6 +232,14 @@ namespace cloud.charging.open.ChargingStation.Tests
             /// </summary>
             public void RefuseOnce(String Action)
                 => refuseOnce[Action] = 0;
+
+            /// <summary>
+            /// Answer every request of the given action with a CALLERROR of the
+            /// given code - a back end that does not do it.
+            /// </summary>
+            public void RefuseAlways(String  Action,
+                                     String  ErrorCode = "NotImplemented")
+                => refuseAlways[Action] = ErrorCode;
 
             /// <summary>
             /// The requests of the given action it was sent so far.

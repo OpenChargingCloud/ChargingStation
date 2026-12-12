@@ -293,35 +293,22 @@ namespace cloud.charging.open.ChargingStation
                     if (sampled.Count == 0)
                         return;
 
-                    if (OwnerOf(transaction) is not (String peer, ConnectionEntry connection))
-                        return;
-
-                    // After its start, which the owner may not have been told of yet.
-                    QueueStart(transaction.Id, peer, connection);
-
-                    if (Transactions.Of(TransactionId) is not StationTransaction counted)
-                        return;
-
-                    var payload = new JObject(
-                                      new JProperty("transaction",  counted.Id),
-                                      new JProperty("peer",         peer),
-                                      new JProperty("eventType",    "Updated"),
-                                      new JProperty("timestamp",    StationTransaction.Moment(reading.At)),
-                                      new JProperty("evse",         counted.EVSE),
-                                      new JProperty("connector",    counted.Connector),
-                                      new JProperty("sampled",      sampled)
-                                  );
-
-                    if (connection.OCPPVersion == OCPPVersion.OCPP1_6)
-                        _ = cs01.QueueAsync(MeterValuesKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
-
-                    else
+                    if (OwnerOf(transaction) is (String peer, ConnectionEntry connection))
                     {
-                        var peerOf          = counted.PeerOf(peer);
-                        payload["seqNo"]    = peerOf.NextSeqNo;
-                        Transactions.Change(counted.Id, current => current.WithPeer(peer, peerOf with { NextSeqNo = peerOf.NextSeqNo + 1 }), TimeProvider.GetUtcNow());
-                        _ = cs02.QueueAsync(TransactionEventKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+
+                        // After its start, which the owner may not have been told of yet.
+                        QueueStart(transaction.Id, peer, connection);
+
+                        QueueSample(transaction.Id, peer, connection, reading.At, sampled);
+
                     }
+
+                    // And to every back end told copies of it: a TransactionEvent
+                    // Updated in OCPP 2.1, MeterValues in OCPP 1.6
+                    // (Node-Connections-Concept.md 3.6.10, point 8).
+                    foreach (var copy in Transactions.Of(TransactionId)?.Copies.ToArray() ?? [])
+                        if (CopyConnectionOf(TransactionId, copy) is ConnectionEntry copyConnection)
+                            QueueSample(TransactionId, copy, copyConnection, reading.At, sampled);
 
                 }
 
@@ -329,6 +316,47 @@ namespace cloud.charging.open.ChargingStation
             catch (Exception e)
             {
                 Log.Warning($"Transaction {TransactionId}: the meter could not be sampled: {e.Message}", "ocpp", "transactions");
+            }
+
+        }
+
+        #endregion
+
+        #region (private) QueueSample(TransactionId, Peer, Connection, At, Sampled)
+
+        /// <summary>
+        /// Queue what the meter said for one back end of a transaction, in the
+        /// version its connection speaks. Called with the transactions locked.
+        /// </summary>
+        private void QueueSample(String           TransactionId,
+                                 String           Peer,
+                                 ConnectionEntry  Connection,
+                                 DateTimeOffset   At,
+                                 JArray           Sampled)
+        {
+
+            if (Transactions.Of(TransactionId) is not StationTransaction counted)
+                return;
+
+            var payload = new JObject(
+                              new JProperty("transaction",  counted.Id),
+                              new JProperty("peer",         Peer),
+                              new JProperty("eventType",    "Updated"),
+                              new JProperty("timestamp",    StationTransaction.Moment(At)),
+                              new JProperty("evse",         counted.EVSE),
+                              new JProperty("connector",    counted.Connector),
+                              new JProperty("sampled",      Sampled.DeepClone())
+                          );
+
+            if (Connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                _ = cs01.QueueAsync(MeterValuesKind, payload, QueuedMessageClass.Transaction, DestinationOf(Connection));
+
+            else
+            {
+                var peerOf          = counted.PeerOf(Peer);
+                payload["seqNo"]    = peerOf.NextSeqNo;
+                Transactions.Change(counted.Id, current => current.WithPeer(Peer, peerOf with { NextSeqNo = peerOf.NextSeqNo + 1 }), TimeProvider.GetUtcNow());
+                _ = cs02.QueueAsync(TransactionEventKind, payload, QueuedMessageClass.Transaction, DestinationOf(Connection));
             }
 
         }

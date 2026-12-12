@@ -141,6 +141,22 @@ namespace cloud.charging.open.ChargingStation
                                              Registration         Registration)
         {
 
+            // What was queued for a back end other than the primary - the
+            // copies of the transactions - waited for this: it goes now. The
+            // primary's queue is let go by the registration itself.
+            if (!Registration.Primary)
+            {
+
+                var destination = NextHopOf(Registration.Connection);
+
+                HoldQueueOf(Registration.Connection, destination, false);
+
+                _ = Registration.Connection.OCPPVersion == OCPPVersion.OCPP1_6
+                        ? cs01.FlushOfflineQueueAsync(destination)
+                        : cs02.FlushOfflineQueueAsync(destination);
+
+            }
+
             TellHowTheEVSEsStand(Node, Registration);
 
             _ = CertifyStationKeyIfDue();

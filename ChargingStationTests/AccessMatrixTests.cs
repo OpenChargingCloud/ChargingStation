@@ -159,6 +159,10 @@ namespace cloud.charging.open.ChargingStation.Tests
             ("POST",   "api/v1/configuration/connections/remove",        TheOperator),
             ("POST",   "api/v1/configuration/connections/test",          TheOperator),
 
+            // Where a back end told copies of the transactions said otherwise
+            // of a token than their owner: read as the connections are.
+            ("GET",    "api/v1/transactions/tokenStatusDifferences",     Everybody),
+
             // The keys it signs in with over SSH, beside its own: at what
             // making a key of the certificate store asks.
             ("POST",   "api/v1/configuration/sshKeys",                   TheOperator),

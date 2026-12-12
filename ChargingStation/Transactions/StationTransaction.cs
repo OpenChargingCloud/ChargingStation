@@ -33,16 +33,35 @@ namespace cloud.charging.open.ChargingStation.Transactions
     /// What this station counts for one back end in one transaction: the
     /// sequence number its next TransactionEvent carries (OCPP 2.1), the id the
     /// back end gave the transaction in its answer to StartTransaction (OCPP
-    /// 1.6), and whether its start was queued for it at all.
+    /// 1.6), whether its start was queued for it at all, whether it took the
+    /// end, and - for a back end told copies - whether the rest of the
+    /// transaction was dropped for it and its token status compared with the
+    /// owner's (Node-Connections-Concept.md 3.6.10, round T2).
     /// </summary>
     /// <param name="NextSeqNo">The seqNo of the next TransactionEvent queued for it: counted when queued (Node-Connections-Concept.md 3.6.10, point 5).</param>
     /// <param name="StartQueued">Whether the start of the transaction was queued for it.</param>
     /// <param name="TransactionId16">What it calls the transaction, once it answered StartTransaction.</param>
     /// <param name="TokenStatus">What it said of the token, once it answered the start.</param>
+    /// <param name="EndTold">Whether it took the end of the transaction.</param>
+    /// <param name="Dropped">Why nothing more of the transaction is told to it - it refused its start, or is no longer a peer -, or null.</param>
+    /// <param name="Compared">Whether its token status was compared with the owner's.</param>
     public sealed record TransactionPeer(UInt32   NextSeqNo        = 0,
                                          Boolean  StartQueued      = false,
                                          UInt64?  TransactionId16  = null,
-                                         String?  TokenStatus      = null);
+                                         String?  TokenStatus      = null,
+                                         Boolean  EndTold          = false,
+                                         String?  Dropped          = null,
+                                         Boolean  Compared         = false)
+    {
+
+        /// <summary>
+        /// Whether nothing more of the transaction waits for it: told nothing,
+        /// its end taken, or dropped for it.
+        /// </summary>
+        public Boolean IsDone
+            => !StartQueued || EndTold || Dropped is not null;
+
+    }
 
 
     /// <summary>
@@ -186,6 +205,21 @@ namespace cloud.charging.open.ChargingStation.Transactions
         #endregion
 
 
+        #region Copies
+
+        /// <summary>
+        /// The back ends told copies of this transaction: every one its start
+        /// was queued for but its owner, as long as it was not dropped for
+        /// them (Node-Connections-Concept.md 3.6.10, round T2).
+        /// </summary>
+        public IEnumerable<String> Copies
+
+            => Peers.Where (peer => peer.Key != Owner && peer.Value.StartQueued && peer.Value.Dropped is null).
+                     Select(peer => peer.Key).
+                     OrderBy(peer => peer, StringComparer.Ordinal);
+
+        #endregion
+
         #region PeerOf(Peer) / WithPeer(Peer, Counted)
 
         /// <summary>
@@ -241,6 +275,12 @@ namespace cloud.charging.open.ChargingStation.Transactions
                                         counted["transactionId16"] = id;
                                     if (peer.Value.TokenStatus is String status)
                                         counted["tokenStatus"] = status;
+                                    if (peer.Value.EndTold)
+                                        counted["endTold"] = true;
+                                    if (peer.Value.Dropped is String dropped)
+                                        counted["dropped"] = dropped;
+                                    if (peer.Value.Compared)
+                                        counted["compared"] = true;
                                     return new JProperty(peer.Key, counted);
                                 })
                             );
@@ -286,7 +326,10 @@ namespace cloud.charging.open.ChargingStation.Transactions
                                                counted["nextSeqNo"]?.Type == JTokenType.Integer ? counted["nextSeqNo"]!.Value<UInt32>() : 0,
                                                counted["startQueued"]?.Type == JTokenType.Boolean && counted["startQueued"]!.Value<Boolean>(),
                                                counted["transactionId16"]?.Type == JTokenType.Integer ? counted["transactionId16"]!.Value<UInt64>() : null,
-                                               counted["tokenStatus"]?.Value<String>()
+                                               counted["tokenStatus"]?.Value<String>(),
+                                               counted["endTold"]?.Type == JTokenType.Boolean && counted["endTold"]!.Value<Boolean>(),
+                                               counted["dropped"]?.Value<String>(),
+                                               counted["compared"]?.Type == JTokenType.Boolean && counted["compared"]!.Value<Boolean>()
                                            );
 
             return new StationTransaction(

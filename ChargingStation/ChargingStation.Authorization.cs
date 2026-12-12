@@ -134,9 +134,13 @@ namespace cloud.charging.open.ChargingStation
                                                                                                   CancellationToken  CancellationToken)
         {
 
-            // The node of OCPP 2.1 first, as everywhere else in this station.
-            var registration = ReachableRegistrationOf(cs02) ??
-                               ReachableRegistrationOf(cs01);
+            // The node of the version the primary speaks - with a station
+            // connected over both versions, the back end in charge of the
+            // other node may not be asked about a card -, and otherwise the
+            // node of OCPP 2.1 first, as everywhere else in this station.
+            var registration = PrimaryNow() is (_, ConnectionEntry { OCPPVersion: OCPPVersion.OCPP1_6 })
+                                   ? ReachableRegistrationOf(cs01) ?? ReachableRegistrationOf(cs02)
+                                   : ReachableRegistrationOf(cs02) ?? ReachableRegistrationOf(cs01);
 
             if (registration is null)
             {

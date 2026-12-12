@@ -147,6 +147,8 @@ namespace cloud.charging.open.ChargingStation
             AddHandler(HTTPPath.Root + "v1/configuration/meterValues", GetMeterValuesConfiguration, HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/meterValues", PutMeterValuesConfiguration, HTTPMethod.PUT);
 
+            AddHandler(HTTPPath.Root + "v1/transactions/tokenStatusDifferences", GetTokenStatusDifferences, HTTPMethod.GET);
+
             AddHandler(HTTPPath.Root + "v1/configuration/tickets",    GetTicketsConfiguration,      HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/tickets",    PutTicketsConfiguration,      HTTPMethod.PUT);
             AddHandler(HTTPPath.Root + "v1/tickets",                  GetTickets,                   HTTPMethod.GET);
@@ -1126,6 +1128,31 @@ namespace cloud.charging.open.ChargingStation
 
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK, Station.MeterValuesJSON())
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetTokenStatusDifferences(Request)
+
+        /// <summary>
+        /// GET /api/v1/transactions/tokenStatusDifferences, and ?peer=... for
+        /// one peer: where a back end told copies of a transaction said
+        /// something else of its token than the owner, in the last thirty days
+        /// (Node-Connections-Concept.md 3.6.10, point 9). Read by whoever may
+        /// read the connections and their peers.
+        /// </summary>
+        private Task<HTTPResponse> GetTokenStatusDifferences(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(Station.ConnectionsResource), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            var peer = Request.QueryString.GetString("peer");
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Station.TokenStatusDifferencesJSON(String.IsNullOrWhiteSpace(peer) ? null : peer))
                    );
 
         }
