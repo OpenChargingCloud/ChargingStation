@@ -56,6 +56,7 @@ namespace cloud.charging.open.ChargingStation.Tests
     [TestFixture] public class DNSRootCertificatesOnAStation    : DNSRootCertificatesTests     { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
     [TestFixture] public class DNSTestCriteriaOnAStation        : DNSTestCriteriaTests         { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
     [TestFixture] public class QueryDNSOnAStation               : QueryDNSTests                { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
+    [TestFixture] public class DNSPushTestOnAStation           : DNSPushTestTests            { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
     [TestFixture] public class QueryModbusOnAStation            : QueryModbusTests             { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
 
     [TestFixture] public class NTSDeviceModelOnAStation         : NTSDeviceModelTests          { protected override IBridgedNodes Nodes { get; } = new StationNodes(); }
