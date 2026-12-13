@@ -271,6 +271,12 @@ namespace cloud.charging.open.ChargingStation
 
             };
 
+            // A new tariff for a running transaction, from now on: the message
+            // of its own of OCPP 1.6 here (ChargingStation.TariffChanges.cs).
+            ChargePoint.OnChangeTransactionTariffByOwner = async (request, cancellationToken) =>
+
+                ChangeTransactionTariff16(request, await RunningAs16(request.TransactionId.Value, cancellationToken));
+
             ChargePoint.OnRemoteStopTransactionByOwner = async (request, cancellationToken) => {
 
                 // The CSMS says the transaction by the id it gave it when it

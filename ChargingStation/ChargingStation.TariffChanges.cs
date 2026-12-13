@@ -24,6 +24,7 @@ using Newtonsoft.Json.Linq;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
+using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.ChargingStation.Meters;
@@ -100,9 +101,22 @@ namespace cloud.charging.open.ChargingStation
             public DateTimeOffset   StartedAt  { get; } = StartedAt;
             public ITimer?          Timer      { get; set; }
             public Boolean          Said       { get; set; }
+            /// <summary>
+            /// The moment the meter was told to take its next reading at,
+            /// until it took it: a new tariff without a change of its own
+            /// tells the meter it again, with its own text.
+            /// </summary>
+            public DateTimeOffset?  Waiting    { get; set; }
         }
 
         private readonly ConcurrentDictionary<String, TariffPlan>  tariffPlans  = new();
+
+        /// <summary>
+        /// The signed sessions that began with a tariff text (OCMF "TT"): only
+        /// their meters take the text of each period that begins at a reading
+        /// at a change - those of the others would refuse it.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, Boolean>  tariffTexts  = new();
 
         /// <summary>
         /// The tariffs the CSMS gave running transactions, by their ids.
@@ -132,20 +146,73 @@ namespace cloud.charging.open.ChargingStation
                 transaction = Transactions.Running.FirstOrDefault(running => running.Id == id);
             }
 
-            if (transaction is null)
-                return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
+            var (status, reason, words) = ChangeTariffOf(transaction, id, Request.Tariff);
+
+            return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
+                       Request,
+                       status,
+                       reason is null ? null : new OCPPv2_1.StatusInfo(reason, words)
+                   );
+
+        }
+
+        #endregion
+
+        #region ChangeTransactionTariff16(Request, Transaction)
+
+        /// <summary>
+        /// A new tariff for a running transaction, from now on, as OCPP 1.6 has
+        /// it here: a message of its own, the same tariff as in OCPP 2.1, of the
+        /// transaction by the id the CSMS gave it - taken as one of OCPP 2.1.
+        /// </summary>
+        /// <param name="Request">The ChangeTransactionTariff of OCPP 1.6 of the CSMS.</param>
+        /// <param name="Transaction">The running transaction the CSMS gave its id, if any.</param>
+        public OCPPv1_6.CP.ChangeTransactionTariffResponse ChangeTransactionTariff16(OCPPv1_6.CS.ChangeTransactionTariffRequest  Request,
+                                                                                     StationTransaction?                         Transaction)
+        {
+
+            if (!OCPPv2_1.Tariff.TryParse(Request.Tariff.ToJSON(), out var tariff, out var problem))
+                return new OCPPv1_6.CP.ChangeTransactionTariffResponse(
                            Request,
-                           OCPPv2_1.TariffChangeStatus.TxNotFound,
-                           new OCPPv2_1.StatusInfo("TxNotFound", $"No transaction '{id}' is running here.")
+                           OCPPv1_6.TariffChangeStatus.Rejected,
+                           new OCPPv1_6.NetworkTimeStatusInfo("InvalidTariff", $"The tariff '{Request.Tariff.Id}' cannot be read: {problem}")
                        );
 
-            if (TariffOf(transaction) is OCPPv2_1.Tariff before &&
-                !before.Currency.Equals(Request.Tariff.Currency))
-                return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
-                           Request,
-                           OCPPv2_1.TariffChangeStatus.NoCurrencyChange,
-                           new OCPPv2_1.StatusInfo("NoCurrencyChange", $"Transaction '{id}' is charged in {before.Currency.ISOCode}, not in {Request.Tariff.Currency.ISOCode}.")
-                       );
+            var (status, reason, words) = ChangeTariffOf(Transaction, Request.TransactionId.ToString(), tariff);
+
+            return new OCPPv1_6.CP.ChangeTransactionTariffResponse(
+                       Request,
+                       OCPPv1_6.TariffChangeStatus.Parse(status.ToString()),
+                       reason is null ? null : new OCPPv1_6.NetworkTimeStatusInfo(reason, words)
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) ChangeTariffOf(Transaction, Id, Tariff)
+
+        /// <summary>
+        /// A new tariff for a running transaction, from now on, of whichever
+        /// version of OCPP: its status, and the reason code and words of a
+        /// refusal.
+        /// </summary>
+        /// <param name="Transaction">The running transaction, if any.</param>
+        /// <param name="Id">Its id, as the CSMS said it.</param>
+        /// <param name="Tariff">The tariff.</param>
+        private (OCPPv2_1.TariffChangeStatus Status, String? Reason, String? Words) ChangeTariffOf(StationTransaction?  Transaction,
+                                                                                                   String               Id,
+                                                                                                   OCPPv2_1.Tariff      Tariff)
+        {
+
+            if (Transaction is null)
+                return (OCPPv2_1.TariffChangeStatus.TxNotFound, "TxNotFound", $"No transaction '{Id}' is running here.");
+
+            var id = Transaction.Id;
+
+            if (TariffOf(Transaction) is OCPPv2_1.Tariff before &&
+                !before.Currency.Equals(Tariff.Currency))
+                return (OCPPv2_1.TariffChangeStatus.NoCurrencyChange, "NoCurrencyChange", $"Transaction '{Id}' is charged in {before.Currency.ISOCode}, not in {Tariff.Currency.ISOCode}.");
 
             // Those of transactions no longer running go.
             lock (transactionsLock)
@@ -154,17 +221,14 @@ namespace cloud.charging.open.ChargingStation
                     transactionTariffs.TryRemove(gone, out _);
             }
 
-            transactionTariffs[id] = Request.Tariff;
+            transactionTariffs[id] = Tariff;
 
-            Log.Info($"Transaction '{id}' at EVSE {transaction.EVSE} is charged by the tariff '{Request.Tariff.Id}' from now on.",
+            Log.Info($"Transaction '{Id}' at EVSE {Transaction.EVSE} is charged by the tariff '{Tariff.Id}' from now on.",
                      "transactions", "tariffs");
 
-            TakeTheNewTariff(transaction, Request.Tariff);
+            TakeTheNewTariff(Transaction, Tariff);
 
-            return new OCPPv2_1.CS.ChangeTransactionTariffResponse(
-                       Request,
-                       OCPPv2_1.TariffChangeStatus.Accepted
-                   );
+            return (OCPPv2_1.TariffChangeStatus.Accepted, null, null);
 
         }
 
@@ -225,7 +289,7 @@ namespace cloud.charging.open.ChargingStation
                 if (!signing.TryGetValue(Transaction.EVSE, out var still) || still != signedId)
                     return;
 
-                var answer = await meter.TariffChange(signedId, null, null, signingStops.Token);
+                var answer = await meter.TariffChange(signedId, PeriodText(signedId, Tariff, plan.StartedAt, now), null, signingStops.Token);
 
                 if (answer.Done && answer.LastAt is DateTimeOffset at && answer.Last_kWh is Decimal kWh &&
                     at >= now.AddSeconds(-1))
@@ -287,13 +351,27 @@ namespace cloud.charging.open.ChargingStation
                 !signing.TryGetValue(plan.EVSE, out var current) || current != SignedId)
                 return;
 
+            // A reading the meter was told of for the tariff before and has not
+            // taken yet stays: told again with the text of the new tariff, so
+            // that the period beginning there says the tariff it is charged by.
             if (NextEnergyPriceChange(plan.Tariff, plan.StartedAt, After) is not DateTimeOffset change)
-                return;
+            {
 
-            var answer = await Meter.TariffChange(SignedId, null, change, signingStops.Token);
+                if (plan.Waiting is DateTimeOffset waiting && waiting > TimeProvider.GetUtcNow())
+                    change = waiting;
+
+                else
+                    return;
+
+            }
+
+            var answer = await Meter.TariffChange(SignedId, PeriodText(SignedId, plan.Tariff, plan.StartedAt, change), change, signingStops.Token);
 
             if (!answer.Done)
                 Say(plan, Meter, answer);
+
+            else
+                plan.Waiting = change;
 
             var due = change + TariffChangeReadBack - TimeProvider.GetUtcNow();
 
@@ -378,6 +456,8 @@ namespace cloud.charging.open.ChargingStation
 
             if (TransactionOfSigned(SignedId) is String transactionId)
                 QueueTariffChanged(transactionId, at, wh, plan.Tariff.Id);
+
+            plan.Waiting = null;
 
             await PlanTariffChange(meter, SignedId, Change);
 
@@ -492,12 +572,17 @@ namespace cloud.charging.open.ChargingStation
         {
             if (tariffPlans.TryRemove(SignedId, out var plan))
                 plan.Timer?.Dispose();
+
+            tariffTexts.TryRemove(SignedId, out _);
+
         }
 
         private void ForgetAllTariffChanges()
         {
             foreach (var signedId in tariffPlans.Keys.ToArray())
                 ForgetTariffChanges(signedId);
+
+            tariffTexts.Clear();
         }
 
         #endregion
@@ -597,6 +682,98 @@ namespace cloud.charging.open.ChargingStation
             return null;
 
         }
+
+        #endregion
+
+        #region (private) PeriodText(SignedId, Tariff, StartedAt, At)
+
+        /// <summary>
+        /// The tariff text of the period of a signed session that begins at the
+        /// given moment, where its meter takes one: none where the session began
+        /// without a text - its meter would refuse it -, a cut alone there.
+        /// </summary>
+        private String? PeriodText(String           SignedId,
+                                   OCPPv2_1.Tariff  Tariff,
+                                   DateTimeOffset   StartedAt,
+                                   DateTimeOffset   At)
+
+            => tariffTexts.TryGetValue(SignedId, out var withTexts) && withTexts
+                   ? TariffTextOf(Tariff, StartedAt, At, First: false)
+                   : null;
+
+        #endregion
+
+        #region (internal) TariffTextOf(Tariff, StartedAt, At, First)
+
+        /// <summary>
+        /// The tariff text (OCMF "TT") of a period of a charge under the given
+        /// tariff that begins at the given moment, as agreed at the Bonner
+        /// Eichrechtstage, with the prices gross in cents: "001;EUR;start fee;
+        /// per kWh;0;0" for a price of energy, "002;EUR;start fee;per kWh;per
+        /// minute idle" where the idle time has a price, "003;EUR;start fee;per
+        /// minute" for a price of the charging time alone. The prices are those
+        /// in force at that moment by the clock and the time since the start;
+        /// the start fee is the first period's alone, it is charged once.
+        /// Null for a tariff in another currency than the euro, which the
+        /// texts do not know.
+        /// </summary>
+        /// <param name="Tariff">The tariff of the period.</param>
+        /// <param name="StartedAt">When the charge started.</param>
+        /// <param name="At">When the period begins.</param>
+        /// <param name="First">Whether it is the first period of the charge.</param>
+        internal String? TariffTextOf(OCPPv2_1.Tariff  Tariff,
+                                      DateTimeOffset   StartedAt,
+                                      DateTimeOffset   At,
+                                      Boolean          First)
+        {
+
+            if (Tariff.Currency.ISOCode != "EUR")
+                return null;
+
+            var local     = InLocalTime(At);
+
+            var energy    = EnergyPriceAt(Tariff, StartedAt, At) is Decimal perKWh
+                                ? Cents(perKWh, Tariff.Energy?.TaxRates)
+                                : null;
+
+            var start     = First
+                                ? Cents(PriceAt(Tariff.FixedFee?.Prices.Select(price => (price.PriceFixed, price.Conditions)), local), Tariff.FixedFee?.TaxRates) ?? "0"
+                                : "0";
+
+            var idle      = Cents(PriceAt(Tariff.IdleTime?.    Prices.Select(price => (price.PriceMinute, price.Conditions)), local), Tariff.IdleTime?.    TaxRates);
+            var charging  = Cents(PriceAt(Tariff.ChargingTime?.Prices.Select(price => (price.PriceMinute, price.Conditions)), local), Tariff.ChargingTime?.TaxRates);
+
+            return (energy, idle, charging) switch {
+                       (String kWh, String minute, _)  => $"002;EUR;{start};{kWh};{minute}",
+                       (String kWh, null,          _)  => $"001;EUR;{start};{kWh};0;0",
+                       (null,       _, String minute)  => $"003;EUR;{start};{minute}",
+                       _                               => $"001;EUR;{start};0;0;0"
+                   };
+
+        }
+
+        /// <summary>
+        /// The first price whose conditions of the clock hold at the given
+        /// local time, and that asks for no energy or time first.
+        /// </summary>
+        private static Decimal? PriceAt(IEnumerable<(Decimal Price, OCPPv2_1.TariffConditions? Conditions)>?  Prices,
+                                        DateTimeOffset                                                         Local)
+
+            => (Prices ?? []).Where (price => HoldsAt(price.Conditions, Local) && HoldsAtTheStart(price.Conditions))
+                             .Select(price => (Decimal?) price.Price)
+                             .FirstOrDefault();
+
+        /// <summary>
+        /// A price without its taxes as cents with them, as a tariff text
+        /// writes it: "49", "12.5" - no more places than the display has.
+        /// </summary>
+        private static String? Cents(Decimal?                        Net,
+                                     IEnumerable<OCPPv2_1.TaxRate>?  TaxRates)
+
+            => Net is Decimal net
+                   ? (Math.Round(net * (1 + (TaxRates ?? []).Sum(rate => rate.Tax.Value) / 100m), GrossDecimals, MidpointRounding.AwayFromZero) * 100m).
+                         ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                   : null;
 
         #endregion
 

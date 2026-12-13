@@ -34,6 +34,7 @@ using cloud.charging.open.ChargingStation.Transactions;
 
 using I18NDictionary      = cloud.charging.open.chargy.I18NDictionary;
 using VerificationResult   = cloud.charging.open.chargy.VerificationResult;
+using OCPPv2_1             = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.protocols.WWCP.Node.Modbus;
 
@@ -140,6 +141,12 @@ namespace cloud.charging.open.ChargingStation
 
             var (type, identification) = IdentificationOf(session);
 
+            // The tariff the session begins under, where the EVSE has one: its
+            // text; the one of the meter's configuration otherwise.
+            var tariffText = DefaultTariffOf(EVSEId) is OCPPv2_1.Tariff tariff
+                                 ? TariffTextOf(tariff, session.StartedAt, session.StartedAt, First: true) ?? configuration.TariffText
+                                 : configuration.TariffText;
+
             var signed = new SignedSession(
                              Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8)),
                              EVSEId,
@@ -148,10 +155,11 @@ namespace cloud.charging.open.ChargingStation
                              type,
                              identification,
                              configuration.EVSEId,
-                             configuration.TariffText
+                             tariffText
                          );
 
             signing[EVSEId] = signed.Id;
+            tariffTexts[signed.Id] = tariffText is not null;
 
             // Its tariff, where the EVSE has one: the price of energy may
             // change during it - see ChargingStation.TariffChanges.cs.

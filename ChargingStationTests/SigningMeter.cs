@@ -457,6 +457,19 @@ namespace cloud.charging.open.ChargingStation.Tests
                     if (SessionId is not null && SessionId != Running)
                         return (3, $"The session running here is '{Running}', not '{SessionId}'.");
 
+                    // As the meter of the session model does: one tariff at a
+                    // time, and only into a session that began with its own.
+                    if (TariffText is not null)
+                    {
+
+                        if (TariffText.Any(Char.IsControl) || TariffText.Contains('|'))
+                            return (4, "The tariff text has a control character or a '|' in it: one tariff at a time.");
+
+                        if (Starts.LastOrDefault(start => start["sessionId"] == Running)?.GetValueOrDefault("tariffText") is null)
+                            return (4, "This session began without a tariff text, so its document cannot say which tariff came before this one.");
+
+                    }
+
                     var when = At == 0 ? (DateTimeOffset?) null : DateTimeOffset.FromUnixTimeSeconds(At);
 
                     TariffChangeCommands.Add((when, TariffText));

@@ -1540,8 +1540,10 @@ write with:
 
 * when a session begins: the station's id for it, who charges - a card's UID as
   `ISO14443`, the contract as `EMAID` for Plug and Charge, nobody for a
-  payment at the screen - the EVSE id (`CI`) and the tariff (`TT`) of its
-  entry;
+  payment at the screen - the EVSE id (`CI`) and the tariff (`TT`): the
+  default tariff of the EVSE as a Bonn profile, gross in cents (`001;EUR;`
+  start fee, per kWh, `0;0`; `002` with an idle price per minute; `003` by
+  the minute of charging), where it is in EUR, else the text of its entry;
 * where the price of energy changes while it runs: to take a reading there
   (command `3`, OCMF `TX` `"T"`) - see [below](#where-the-price-changes);
 * when it ends: to end that session. The meter answers with one OCMF document,
@@ -1582,13 +1584,19 @@ and tells the owner of the transaction - a TransactionEvent `Updated` with the
 trigger reason `TariffChanged` and that reading, context `Other`, in OCPP 2.1; a
 MeterValues in OCPP 1.6 - and tells the meter the next change. The readings are
 signed at the end, inside the one document of the session: `B`, each `T`, `E`.
+Each reading at a change carries the text of the period that begins, in the
+same profiles, and the meter joins them in `TT` with `|`, oldest first - only
+where the session began with a text, as the meter takes no text after one
+begun without.
 
 A meter whose session model is of before these readings (its length 11150 and
 not 11162), or one with no room left in the document, is said in the log, and
 the owner is told of the change all the same, with the station's own reading.
 
 A CSMS of OCPP 2.1 gives a running transaction a new tariff with
-`ChangeTransactionTariff`. That is a change too: the meter takes its reading
+`ChangeTransactionTariff`; one of OCPP 1.6 with the message of the same name
+and content that OCPP 1.6 has here, of the transaction by the id the CSMS gave
+it, its status info as OCPP 1.6 has it. That is a change too: the meter takes its reading
 at once, the owner is told - `TariffChanged`, with the new tariff's id as the
 `tariffId` of the transaction - and the next change is looked for in the new
 tariff; what the meter was told for the tariff before is replaced by it. A
