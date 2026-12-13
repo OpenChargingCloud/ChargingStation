@@ -46,11 +46,22 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// end of a transaction. The measurands are totals of all phases: what
     /// the meter of an EVSE measures, as both versions spell it.
     /// </para>
+    /// <para>
+    /// <b>The meter's key.</b> Whether the signed value of the meter carries
+    /// the public key it is signed with: PublicKeyWithSignedMeterValue of the
+    /// OCA paper "Signed Meter Values in OCPP" (v1.0, 2025-02-10), a
+    /// configuration key of OCPP 1.6 - Never, OncePerTransaction (the
+    /// default) or EveryMeterValue. The meter signs the session as a whole,
+    /// and its one signed value goes with the end: the latter two say the
+    /// same here. With Never, a CSMS asks for MeterPublicKey1, 2, ...
+    /// </para>
     /// </remarks>
     /// <param name="Interval_s">How many seconds apart, from the start of a transaction; 0 for none; null where the file has no opinion.</param>
     /// <param name="Measurands">Which measurands each time; null where the file has no opinion.</param>
+    /// <param name="PublicKey">When the signed value carries the meter's public key; null where the file has no opinion.</param>
     public sealed record MeterValuesConfiguration(UInt32?                 Interval_s  = null,
-                                                  IReadOnlyList<String>?  Measurands  = null)
+                                                  IReadOnlyList<String>?  Measurands  = null,
+                                                  String?                 PublicKey   = null)
     {
 
         #region Data
@@ -89,6 +100,17 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// </summary>
         public static readonly IReadOnlyList<String> DefaultMeasurands = [ "Energy.Active.Import.Register" ];
 
+        /// <summary>
+        /// When the signed value of the meter may carry its public key, as the
+        /// OCA paper spells it.
+        /// </summary>
+        public static readonly IReadOnlyList<String> PublicKeyChoices = [ "Never", "OncePerTransaction", "EveryMeterValue" ];
+
+        /// <summary>
+        /// Where nobody said: once per transaction - with its one signed value.
+        /// </summary>
+        public const String DefaultPublicKey = "OncePerTransaction";
+
         #endregion
 
         #region Properties
@@ -97,7 +119,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
         /// Whether this section says anything at all.
         /// </summary>
         public Boolean IsEmpty
-            => Interval_s is null && Measurands is null;
+            => Interval_s is null && Measurands is null && PublicKey is null;
 
         #endregion
 
@@ -106,7 +128,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
         /// <summary>
         /// The meterValues section of the configuration file:
-        /// <c>{ "interval": 60, "measurands": [ "Energy.Active.Import.Register" ] }</c>.
+        /// <c>{ "interval": 60, "measurands": [ "Energy.Active.Import.Register" ], "publicKey": "Never" }</c>.
         /// </summary>
         public static Boolean TryParse(JObject                                            JSON,
                                        [NotNullWhen(true)]  out MeterValuesConfiguration? Configuration,
@@ -116,12 +138,13 @@ namespace cloud.charging.open.ChargingStation.Configuration
             Configuration = null;
 
             if (!TryParseInterval  (JSON["interval"],   $"{SectionName}.interval",   out var interval,   out Error) ||
-                !TryParseMeasurands(JSON["measurands"], $"{SectionName}.measurands", out var measurands, out Error))
+                !TryParseMeasurands(JSON["measurands"], $"{SectionName}.measurands", out var measurands, out Error) ||
+                !TryParsePublicKey (JSON["publicKey"],  $"{SectionName}.publicKey",  out var publicKey,  out Error))
             {
                 return false;
             }
 
-            Configuration = new MeterValuesConfiguration(interval, measurands);
+            Configuration = new MeterValuesConfiguration(interval, measurands, publicKey);
             return true;
 
         }
@@ -238,6 +261,39 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
         #endregion
 
+        #region (static) TryParsePublicKey(JSON, Where, out PublicKey, out Error)
+
+        /// <summary>
+        /// When the signed value carries the meter's public key: one of
+        /// <see cref="PublicKeyChoices"/>, whatever its case. Absent and null
+        /// come back as null.
+        /// </summary>
+        public static Boolean TryParsePublicKey(JToken?                           JSON,
+                                                String                            Where,
+                                                out String?                       PublicKey,
+                                                [NotNullWhen(false)] out String?  Error)
+        {
+
+            PublicKey  = null;
+            Error      = null;
+
+            if (JSON is null || JSON.Type == JTokenType.Null)
+                return true;
+
+            if (JSON.Type != JTokenType.String ||
+                PublicKeyChoices.FirstOrDefault(choice => String.Equals(choice, JSON.Value<String>()!.Trim(), StringComparison.OrdinalIgnoreCase)) is not String known)
+            {
+                Error = $"'{Where}' must be one of {String.Join(", ", PublicKeyChoices)}.";
+                return false;
+            }
+
+            PublicKey = known;
+            return true;
+
+        }
+
+        #endregion
+
         #region ToJSON()
 
         /// <summary>
@@ -253,6 +309,9 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             if (Measurands is not null)
                 json.Add("measurands",  new JArray(Measurands));
+
+            if (PublicKey is not null)
+                json.Add("publicKey",   PublicKey);
 
             return json;
 

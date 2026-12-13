@@ -21,6 +21,7 @@ using System.Collections.Concurrent;
 
 using Newtonsoft.Json.Linq;
 
+using OCPPv1_6 = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 #endregion
@@ -30,7 +31,8 @@ namespace cloud.charging.open.ChargingStation
 
     /// <summary>
     /// The price of charging here, as the display shows it: the default tariff
-    /// a CSMS of OCPP 2.1 gives each EVSE with SetDefaultTariff - the ad hoc
+    /// a CSMS gives each EVSE with SetDefaultTariff - of OCPP 2.1, or the same
+    /// as a message of its own of OCPP 1.6, by connector id - the ad hoc
     /// tariff of its payment page (phase 4 of docs/WebPayment-Concept.md in
     /// CSMSCLI). The display and the phone then show the same price.
     /// </summary>
@@ -113,21 +115,67 @@ namespace cloud.charging.open.ChargingStation
         public OCPPv2_1.CS.SetDefaultTariffResponse SetDefaultTariff(OCPPv2_1.CSMS.SetDefaultTariffRequest Request)
         {
 
-            var evseId  = Request.EVSEId.Value;
-            var tariff  = Request.Tariff;
+            var (status, reason, words) = SetDefaultTariffOf(Request.EVSEId.Value, Request.Tariff);
 
-            if (evseId != 0 && !EVSEs.Any(evse => evse.Id == evseId))
-            {
+            return new OCPPv2_1.CS.SetDefaultTariffResponse(
+                       Request,
+                       status,
+                       reason is null ? null : new OCPPv2_1.StatusInfo(reason, words)
+                   );
 
-                Log.Notice($"The CSMS gave EVSE {evseId}, which this station does not have, the tariff '{tariff.Id}': refused.", "tariffs", "ocpp");
+        }
 
-                return new OCPPv2_1.CS.SetDefaultTariffResponse(
+        #endregion
+
+        #region SetDefaultTariff16(Request)
+
+        /// <summary>
+        /// A CSMS of OCPP 1.6 gives an EVSE - by its connector id, 0 for every
+        /// EVSE - its default tariff, as OCPP 1.6 has it here: a message of its
+        /// own, the same tariff as in OCPP 2.1 - taken as one of OCPP 2.1. The
+        /// display then shows its price, and a session begins with its text.
+        /// </summary>
+        /// <param name="Request">The SetDefaultTariff of OCPP 1.6 of the CSMS.</param>
+        public OCPPv1_6.CP.SetDefaultTariffResponse SetDefaultTariff16(OCPPv1_6.CS.SetDefaultTariffRequest Request)
+        {
+
+            if (!OCPPv2_1.Tariff.TryParse(Request.Tariff.ToJSON(), out var tariff, out var problem))
+                return new OCPPv1_6.CP.SetDefaultTariffResponse(
                            Request,
-                           OCPPv2_1.TariffSetStatus.Rejected,
-                           new OCPPv2_1.StatusInfo("UnknownEvse", $"This station has no EVSE {evseId}.")
+                           OCPPv1_6.TariffSetStatus.Rejected,
+                           new OCPPv1_6.NetworkTimeStatusInfo("InvalidTariff", $"The tariff '{Request.Tariff.Id}' cannot be read: {problem}")
                        );
 
+            var (status, reason, words) = SetDefaultTariffOf(Request.ConnectorId.Value, tariff);
+
+            return new OCPPv1_6.CP.SetDefaultTariffResponse(
+                       Request,
+                       OCPPv1_6.TariffSetStatus.Parse(status.ToString()),
+                       reason is null ? null : new OCPPv1_6.NetworkTimeStatusInfo(reason, words)
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) SetDefaultTariffOf(EVSEId, Tariff)
+
+        /// <summary>
+        /// The default tariff of an EVSE, or of every EVSE as EVSE 0, of
+        /// whichever version of OCPP: its status, and the reason code and words
+        /// of a refusal.
+        /// </summary>
+        private (OCPPv2_1.TariffSetStatus Status, String? Reason, String? Words) SetDefaultTariffOf(UInt64           EVSEId,
+                                                                                                    OCPPv2_1.Tariff  Tariff)
+        {
+
+            if (EVSEId > Byte.MaxValue || EVSEId != 0 && !EVSEs.Any(evse => evse.Id == EVSEId))
+            {
+                Log.Notice($"The CSMS gave EVSE {EVSEId}, which this station does not have, the tariff '{Tariff.Id}': refused.", "tariffs", "ocpp");
+                return (OCPPv2_1.TariffSetStatus.Rejected, "UnknownEvse", $"This station has no EVSE {EVSEId}.");
             }
+
+            var evseId = (Byte) EVSEId;
 
             lock (defaultTariffsLock)
             {
@@ -135,19 +183,12 @@ namespace cloud.charging.open.ChargingStation
                 // An id is one tariff: another one under it is a mistake of
                 // the CSMS, not a change of price (OCPP 2.1, DuplicateTariffId).
                 // The same one again is taken as it is.
-                var json = tariff.ToJSON().ToString(Newtonsoft.Json.Formatting.None);
+                var json = Tariff.ToJSON().ToString(Newtonsoft.Json.Formatting.None);
 
-                if (defaultTariffs.Values.Any(kept => kept.Id == tariff.Id && kept.ToJSON().ToString(Newtonsoft.Json.Formatting.None) != json))
+                if (defaultTariffs.Values.Any(kept => kept.Id == Tariff.Id && kept.ToJSON().ToString(Newtonsoft.Json.Formatting.None) != json))
                 {
-
-                    Log.Notice($"The CSMS gave EVSE {evseId} a tariff '{tariff.Id}' other than the one of that id this station keeps: refused.", "tariffs", "ocpp");
-
-                    return new OCPPv2_1.CS.SetDefaultTariffResponse(
-                               Request,
-                               OCPPv2_1.TariffSetStatus.DuplicateTariffId,
-                               new OCPPv2_1.StatusInfo("DuplicateTariffId", $"Another tariff '{tariff.Id}' is kept here.")
-                           );
-
+                    Log.Notice($"The CSMS gave EVSE {evseId} a tariff '{Tariff.Id}' other than the one of that id this station keeps: refused.", "tariffs", "ocpp");
+                    return (OCPPv2_1.TariffSetStatus.DuplicateTariffId, "DuplicateTariffId", $"Another tariff '{Tariff.Id}' is kept here.");
                 }
 
                 // The tariff of every EVSE takes the place of those given to
@@ -155,19 +196,16 @@ namespace cloud.charging.open.ChargingStation
                 if (evseId == 0)
                     defaultTariffs.Clear();
 
-                defaultTariffs[evseId] = tariff;
+                defaultTariffs[evseId] = Tariff;
 
             }
 
             Log.Info(evseId == 0
-                         ? $"The CSMS gave every EVSE the tariff '{tariff.Id}': the display shows its price."
-                         : $"The CSMS gave EVSE {evseId} the tariff '{tariff.Id}': the display shows its price.",
+                         ? $"The CSMS gave every EVSE the tariff '{Tariff.Id}': the display shows its price."
+                         : $"The CSMS gave EVSE {evseId} the tariff '{Tariff.Id}': the display shows its price.",
                      "tariffs", "ocpp", "kiosk");
 
-            return new OCPPv2_1.CS.SetDefaultTariffResponse(
-                       Request,
-                       OCPPv2_1.TariffSetStatus.Accepted
-                   );
+            return (OCPPv2_1.TariffSetStatus.Accepted, null, null);
 
         }
 

@@ -103,6 +103,23 @@ namespace cloud.charging.open.ChargingStation
         #endregion
 
 
+        #region MeterPublicKeyOf(EVSEId)
+
+        /// <summary>
+        /// The public key of the meter of an EVSE, as hex: the one its last
+        /// signed session was signed with - the meter says it with the session,
+        /// not before -, or null while it signed none.
+        /// </summary>
+        /// <param name="EVSEId">The EVSE.</param>
+        public String? MeterPublicKeyOf(Byte EVSEId)
+
+            => SignedSessions.All.Where (session => session.EVSE == EVSEId && !String.IsNullOrWhiteSpace(session.PublicKey)).
+                                  MaxBy (session => session.StoppedAt ?? session.StartedAt)?.
+                                  PublicKey;
+
+        #endregion
+
+
         #region (private) SessionBegan(EVSEId, RemoteStartId = null)
 
         /// <summary>

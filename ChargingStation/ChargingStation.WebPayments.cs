@@ -271,6 +271,15 @@ namespace cloud.charging.open.ChargingStation
 
             };
 
+            // The ad hoc tariff of the payment page, for the display and the
+            // tariff text of the meter: SetDefaultTariff of OCPP 2.1 as a
+            // message of its own (ChargingStation.Tariffs.cs).
+            ChargePoint.OnSetDefaultTariffByOwner = (request, cancellationToken) =>
+
+                Task.FromResult<OCPPv1_6.CP.SetDefaultTariffResponse?>(
+                    SetDefaultTariff16(request)
+                );
+
             // A new tariff for a running transaction, from now on: the message
             // of its own of OCPP 1.6 here (ChargingStation.TariffChanges.cs).
             ChargePoint.OnChangeTransactionTariffByOwner = async (request, cancellationToken) =>

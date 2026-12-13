@@ -1011,7 +1011,8 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>
         /// The end of the transaction of a signed session carries what the
         /// meter signed: OCPP 2.1 as the signedMeterValue of its last reading,
-        /// OCPP 1.6 as the transactionData of its StopTransaction - and the
+        /// OCPP 1.6 as the transactionData of its StopTransaction, the value
+        /// after the OCA paper, with the meter's public key - and the
         /// reading at its end is the one the meter signed
         /// (Node-Connections-Concept.md 3.6.10, round T1).
         /// </summary>
@@ -1076,11 +1077,19 @@ namespace cloud.charging.open.ChargingStation.Tests
                 var stopped = (JObject) csms.Requests("StopTransaction")[0][3];
                 var sampled = stopped["transactionData"]?[0]?["sampledValue"]?[0] as JObject;
 
+                // The SignedMeterValueType of OCPP 2.x as JSON, after the OCA
+                // paper "Signed Meter Values in OCPP" (v1.0, 2025-02-10).
+                var signed  = JObject.Parse(sampled?.Value<String>("value") ?? "{}");
+
                 Assert.Multiple(() => {
                     Assert.That(stopped.Value<Int64>("transactionId"),  Is.EqualTo(4711));
                     Assert.That(stopped.Value<Int64>("meterStop"),      Is.EqualTo(112500), "the end is not the reading the meter signed");
                     Assert.That(sampled?.Value<String>("format"),       Is.EqualTo("SignedData"));
-                    Assert.That(sampled?.Value<String>("value"),        Is.EqualTo(document));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(signed.Value<String>("signedMeterData") ?? "")),
+                                                                        Is.EqualTo(document));
+                    Assert.That(signed.Value<String>("encodingMethod"), Is.EqualTo("OCMF"));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(signed.Value<String>("publicKey") ?? "")),
+                                                                        Is.EqualTo("oca:base16:asn1:" + SigningMeter.PublicKey).IgnoreCase);
                 });
 
             }

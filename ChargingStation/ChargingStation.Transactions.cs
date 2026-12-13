@@ -127,7 +127,10 @@ namespace cloud.charging.open.ChargingStation
     /// document goes with the end - as the signedMeterValue of the reading in
     /// OCPP 2.1, as a sampled value of the format SignedData in the
     /// transactionData of OCPP 1.6 -, and the reading it signed is the one
-    /// told.
+    /// told. In OCPP 1.6 that value is the SignedMeterValueType of OCPP 2.x
+    /// as JSON, after the OCA paper "Signed Meter Values in OCPP" (v1.0,
+    /// 2025-02-10): the document in base64, and the meter's public key as
+    /// the paper encodes it, unless PublicKeyWithSignedMeterValue is Never.
     /// </para>
     /// </remarks>
     public partial class ChargingStation
@@ -760,6 +763,30 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
+        #region (private) SignedValue16(Document, PublicKey)
+
+        /// <summary>
+        /// The signed value of OCPP 1.6 after the OCA paper "Signed Meter Values
+        /// in OCPP" (v1.0, 2025-02-10): the SignedMeterValueType of OCPP 2.x as
+        /// JSON - the OCMF document in base64, and the public key of the meter
+        /// as "oca:base16:asn1:..." in base64, where it said one and
+        /// PublicKeyWithSignedMeterValue is not Never.
+        /// </summary>
+        /// <param name="Document">The OCMF document.</param>
+        /// <param name="PublicKey">The meter's public key, as hex.</param>
+        private String SignedValue16(String   Document,
+                                     String?  PublicKey)
+
+            => new OCPPv1_6.SignedMeterValue(
+                   SignedMeterData:  Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Document)),
+                   EncodingMethod:   "OCMF",
+                   PublicKey:        MeterPublicKeyWith != "Never" && !String.IsNullOrWhiteSpace(PublicKey)
+                                         ? OCPPv1_6.OCAPublicKey.Encode(PublicKey)
+                                         : null
+               ).ToValue();
+
+        #endregion
+
         #region (private static) TokenOf(Session)
 
         /// <summary>
@@ -1078,7 +1105,7 @@ namespace cloud.charging.open.ChargingStation
                                       timestamp,
                                       [
                                           new OCPPv1_6.SampledValue(
-                                              document,
+                                              SignedValue16(document, payload["publicKey"]?.Value<String>()),
                                               Context:    OCPPv1_6.ReadingContexts.TransactionEnd,
                                               Format:     OCPPv1_6.ValueFormats.SignedData,
                                               Measurand:  OCPPv1_6.Measurands.EnergyActiveImportRegister,

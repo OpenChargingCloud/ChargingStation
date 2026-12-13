@@ -228,7 +228,7 @@ is handed something else.
 | `ChargingStation.LocalApp.cs` | what those do: a card's UID held up by an app, and the handle it is given to stop what it started |
 | `ChargingStation.Display.cs` | the display's own server: built, and moved to another port while the station runs, the old port saying where it went for a while |
 | `ChargingStation.Logos.cs`, `Kiosk/Logos.cs` | the logos the display shows as files put up over SFTP: the two areas in `logos/`, what a logo file may be, and the URL the display fetches it by |
-| `ChargingStation.Tariffs.cs` | the default tariff a CSMS of OCPP 2.1 gives each EVSE with `SetDefaultTariff`, kept while the station runs, taken away by `ClearTariffs` and told by `GetTariffs`, and its price on the display: gross, per kWh first, the first price whose conditions hold now, whether another may come to apply during the charge, and the least and the most a charge costs |
+| `ChargingStation.Tariffs.cs` | the default tariff a CSMS gives each EVSE with `SetDefaultTariff` (over OCPP 1.6 as a message of its own, by connector id), kept while the station runs, taken away by `ClearTariffs` and told by `GetTariffs`, and its price on the display: gross, per kWh first, the first price whose conditions hold now, whether another may come to apply during the charge, and the least and the most a charge costs |
 | `Web/StationAccess.cs`    | the resources a station adds to the node's, and its three roles as data - `cpo`, `installer` and its own `support`, beside the node's `viewer` and `systemadmin` |
 | `ChargingStation.SignerRoles.cs` | what the signer of a request a CSMS sends may have done: the role of its key, held to this station's roles, and whether the station is metrologically relevant |
 | `ChargingStation.Signatures.cs` | which keys sign as which role and how signed messages are held to the policy: the station's table of signer roles, the policy table it was given and the settings of the policy, kept in `signatures/signer-roles.json` and given to both OCPP nodes; `MessageSignatureController`, `SignerRoleController` and the keys `signatures.*` of OCPP 1.6 |
@@ -361,6 +361,16 @@ of OCPP 1.6, `SampledDataCtrlr`'s `TxUpdatedInterval` and
 `TxUpdatedMeasurands` of OCPP 2.1, the Meters page, `metervalues` at the
 console and `/api/v1/configuration/meterValues` - each written back into
 this file, and each changed by who may edit `meters`.
+
+Its `publicKey` says whether the signed value of a session carries the public
+key of the meter over OCPP 1.6: `PublicKeyWithSignedMeterValue` of the OCA
+paper "Signed Meter Values in OCPP" (v1.0, 2025-02-10) - `Never`,
+`OncePerTransaction` (the default) or `EveryMeterValue`, the latter two the
+same here, as the one signed value goes with the end. Over OCPP 1.6 that value
+is the `SignedMeterValueType` of OCPP 2.x as JSON: the OCMF document in base64,
+`encodingMethod` `OCMF`, and the key as `oca:base16:asn1:<hex>` in base64. The
+key of the meter of each EVSE is the read-only `MeterPublicKey1`, `2`, ... - the
+one its last signed session was signed with, empty while it signed none.
 
 One file rather than one per subject, because these are read together, changed
 together and backed up together - and because "what is this station configured
@@ -888,8 +898,10 @@ DataTransfers of the vendor `cloud.charging.open`, the connector is the EVSE,
 and the charge is started and stopped with `RemoteStartTransaction` and
 `RemoteStopTransaction`.
 
-The price the payment page sells at is on the display too: over OCPP 2.1 the
-CSMS gives each EVSE its ad hoc tariff with `SetDefaultTariff`, and the display
+The price the payment page sells at is on the display too: the CSMS gives each
+EVSE its ad hoc tariff with `SetDefaultTariff` - over OCPP 1.6 the same message
+and content as a message of its own, the EVSE by its connector id, its status
+info as OCPP 1.6 has it -, and the display
 shows it gross - per kWh first, then per minute of charging, per minute
 standing after it and once a charge, with the VAT in it, and the least and the
 most a charge costs where the tariff says so (see `ChargingStation.Tariffs.cs`).

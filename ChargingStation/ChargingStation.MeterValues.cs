@@ -110,6 +110,13 @@ namespace cloud.charging.open.ChargingStation
         /// </summary>
         public IReadOnlyList<String>  MeterValuesMeasurands  { get; private set; }
 
+        /// <summary>
+        /// When the signed value of a meter carries its public key over OCPP
+        /// 1.6: Never, OncePerTransaction or EveryMeterValue - see
+        /// <see cref="MeterValuesConfiguration"/>.
+        /// </summary>
+        public String                 MeterPublicKeyWith     { get; private set; }
+
         #endregion
 
 
@@ -124,6 +131,7 @@ namespace cloud.charging.open.ChargingStation
             => new (
                    new JProperty("interval",     MeterValuesInterval_s),
                    new JProperty("measurands",   new JArray(MeterValuesMeasurands)),
+                   new JProperty("publicKey",    MeterPublicKeyWith),
                    new JProperty("supported",    new JArray(MeterValuesConfiguration.SupportedMeasurands)),
                    new JProperty("maxInterval",  MeterValuesConfiguration.MaxInterval_s)
                );
@@ -134,7 +142,8 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Change what this station tells the owner of a transaction while it
-        /// runs: of what the given object says - "interval", "measurands" -,
+        /// runs: of what the given object says - "interval", "measurands",
+        /// "publicKey" -,
         /// and of nothing else. Written to the configuration file first; the
         /// transactions running now are sampled at the new interval from now.
         /// </summary>
@@ -149,7 +158,8 @@ namespace cloud.charging.open.ChargingStation
             NotSaved = false;
 
             if (!MeterValuesConfiguration.TryParseInterval  (JSON["interval"],   "interval",   out var interval,   out Error) ||
-                !MeterValuesConfiguration.TryParseMeasurands(JSON["measurands"], "measurands", out var measurands, out Error))
+                !MeterValuesConfiguration.TryParseMeasurands(JSON["measurands"], "measurands", out var measurands, out Error) ||
+                !MeterValuesConfiguration.TryParsePublicKey (JSON["publicKey"],  "publicKey",  out var publicKey,  out Error))
             {
                 return false;
             }
@@ -159,12 +169,16 @@ namespace cloud.charging.open.ChargingStation
 
                 var newInterval    = interval   ?? MeterValuesInterval_s;
                 var newMeasurands  = measurands ?? MeterValuesMeasurands;
+                var newPublicKey   = publicKey  ?? MeterPublicKeyWith;
 
-                if (newInterval == MeterValuesInterval_s && newMeasurands.SequenceEqual(MeterValuesMeasurands))
+                if (newInterval == MeterValuesInterval_s && newMeasurands.SequenceEqual(MeterValuesMeasurands) && newPublicKey == MeterPublicKeyWith)
                     return true;
 
                 if (!ConfigFile.TryReplaceSection(MeterValuesConfiguration.SectionName,
-                                                  new MeterValuesConfiguration(newInterval, newMeasurands).ToJSON(),
+                                                  new MeterValuesConfiguration(newInterval,
+                                                                               newMeasurands,
+                                                                               // The default says nothing in the file.
+                                                                               newPublicKey == MeterValuesConfiguration.DefaultPublicKey ? null : newPublicKey).ToJSON(),
                                                   out Error))
                 {
                     NotSaved = true;
@@ -175,6 +189,12 @@ namespace cloud.charging.open.ChargingStation
 
                 MeterValuesInterval_s  = newInterval;
                 MeterValuesMeasurands  = newMeasurands;
+
+                if (newPublicKey != MeterPublicKeyWith)
+                {
+                    MeterPublicKeyWith = newPublicKey;
+                    Log.Notice($"The signed value of a meter carries its public key over OCPP 1.6: {newPublicKey}.", "ocpp", "transactions", "meters");
+                }
 
                 Log.Notice($"During a transaction this station tells its owner: {new MeterValuesConfiguration(newInterval, newMeasurands)}.", "ocpp", "transactions");
 
@@ -489,7 +509,11 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// MeterValueSampleInterval and MeterValuesSampledData of OCPP 1.6, and
-        /// how many measurands the latter takes.
+        /// how many measurands the latter takes; and of the OCA paper "Signed
+        /// Meter Values in OCPP" (v1.0, 2025-02-10) PublicKeyWithSignedMeterValue
+        /// and MeterPublicKey1, 2, ...: the public key of the meter of each
+        /// EVSE, as the paper encodes it - the one its last signed session was
+        /// signed with, and empty while it signed none.
         /// </summary>
         private sealed class MeterValueKeys(ChargingStation Station) : OCPPv1_6.CP.IConfigurationKeySource
         {
@@ -497,9 +521,11 @@ namespace cloud.charging.open.ChargingStation
             private const String Interval    = OCPPv1_6.ConfigurationKey.Keys.MeterValueSampleInterval;
             private const String Measurands  = OCPPv1_6.ConfigurationKey.Keys.MeterValuesSampledData;
             private const String MaxLength   = OCPPv1_6.ConfigurationKey.Keys.MeterValuesSampledDataMaxLength;
+            private const String KeyWith     = OCPPv1_6.ConfigurationKey.Keys.PublicKeyWithSignedMeterValue;
+            private const String MeterKey    = OCPPv1_6.ConfigurationKey.Keys.MeterPublicKeyPrefix;
 
             public IEnumerable<String> Keys
-                => [ Interval, Measurands, MaxLength ];
+                => [ Interval, Measurands, MaxLength, KeyWith, .. Station.EVSEs.Select(evse => MeterKey + evse.Id.ToString(CultureInfo.InvariantCulture)) ];
 
             public OCPPv1_6.ConfigurationKey? Get(String Key)
 
@@ -507,6 +533,15 @@ namespace cloud.charging.open.ChargingStation
                        var key when key == Interval.  ToLowerInvariant()  => new (Interval,   OCPPv1_6.AccessRights.ReadWrite, Station.MeterValuesInterval_s.ToString(CultureInfo.InvariantCulture)),
                        var key when key == Measurands.ToLowerInvariant()  => new (Measurands, OCPPv1_6.AccessRights.ReadWrite, String.Join(",", Station.MeterValuesMeasurands)),
                        var key when key == MaxLength. ToLowerInvariant()  => new (MaxLength,  OCPPv1_6.AccessRights.ReadOnly,  MeterValuesConfiguration.SupportedMeasurands.Count.ToString(CultureInfo.InvariantCulture)),
+                       var key when key == KeyWith.   ToLowerInvariant()  => new (KeyWith,    OCPPv1_6.AccessRights.ReadWrite, Station.MeterPublicKeyWith),
+                       var key when key.StartsWith(MeterKey.ToLowerInvariant(), StringComparison.Ordinal) &&
+                                    Byte.TryParse(key[MeterKey.Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var evseId) &&
+                                    Station.EVSEs.Any(evse => evse.Id == evseId)
+                                                                           => new (MeterKey + evseId.ToString(CultureInfo.InvariantCulture),
+                                                                                   OCPPv1_6.AccessRights.ReadOnly,
+                                                                                   Station.MeterPublicKeyOf(evseId) is String hex
+                                                                                       ? OCPPv1_6.OCAPublicKey.Encode(hex)
+                                                                                       : ""),
                        _                                                   => null
                    };
 
@@ -528,7 +563,13 @@ namespace cloud.charging.open.ChargingStation
                                  ? OCPPv1_6.ConfigurationStatus.Accepted
                                  : OCPPv1_6.ConfigurationStatus.Rejected;
 
-                else if (String.Equals(Key, MaxLength, StringComparison.OrdinalIgnoreCase))
+                else if (String.Equals(Key, KeyWith, StringComparison.OrdinalIgnoreCase))
+                    status = Station.TryUpdateMeterValues(new JObject(new JProperty("publicKey", Value)), out _, out _)
+                                 ? OCPPv1_6.ConfigurationStatus.Accepted
+                                 : OCPPv1_6.ConfigurationStatus.Rejected;
+
+                else if (String.Equals(Key, MaxLength, StringComparison.OrdinalIgnoreCase) ||
+                         Key.StartsWith(MeterKey, StringComparison.OrdinalIgnoreCase) && Get(Key) is not null)
                     status = OCPPv1_6.ConfigurationStatus.Rejected;
 
                 else

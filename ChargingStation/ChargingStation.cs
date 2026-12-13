@@ -749,6 +749,7 @@ namespace cloud.charging.open.ChargingStation
             // ChargingStation.MeterValues.cs.
             this.MeterValuesInterval_s  = configuration.MeterValues?.Interval_s ?? 0;
             this.MeterValuesMeasurands  = configuration.MeterValues?.Measurands ?? MeterValuesConfiguration.DefaultMeasurands;
+            this.MeterPublicKeyWith     = configuration.MeterValues?.PublicKey  ?? MeterValuesConfiguration.DefaultPublicKey;
 
             // What the operator takes of an EMSP's charging tickets at the
             // most - see ChargingStation.Tickets.cs.
