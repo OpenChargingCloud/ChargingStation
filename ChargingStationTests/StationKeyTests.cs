@@ -312,14 +312,19 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         /// <summary>
         /// What the CPO's root makes of a signing request: a certificate of the
-        /// station key, valid for the given number of days.
+        /// station key, valid for the given number of days - restricted to
+        /// clientAuth where asked to, as a station key's was that was certified
+        /// before it only signed.
         /// </summary>
-        private X509Certificate2 Issued(String CSR, Int32 Days = 200)
+        private X509Certificate2 Issued(String CSR, Int32 Days = 200, Boolean ClientAuth = false)
         {
 
             var request = CertificateRequest.LoadSigningRequestPem(CSR,
                                                                    HashAlgorithmName.SHA256,
                                                                    CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
+
+            if (ClientAuth)
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.2") }, false));
 
             using var caKey = cpoRoot.GetECDsaPrivateKey()!;
 
@@ -608,6 +613,76 @@ namespace cloud.charging.open.ChargingStation.Tests
             Assert.Multiple(() => {
                 Assert.That(challenge.IsSignedFor([ BouncyCastle(cpoRoot) ], out var signer, out var error), Is.True, error);
                 Assert.That(signer?.GetEncoded(), Is.EqualTo(second.RawData), "signed with the old certificate's chain");
+            });
+
+        }
+
+        #endregion
+
+        #region ACertificateThatNamesAPurpose_IsAskedForAgain_ForTheSameKey()
+
+        /// <summary>
+        /// A station key certified before it only signed - its certificate
+        /// names clientAuth, which an app refuses - is asked a certificate for
+        /// again, for the same key and without a purpose, once a CSMS accepts
+        /// the station; the page warns until then. The certificate that comes
+        /// is the station key's from then on, although the old one runs
+        /// longer, and the challenge carries it.
+        /// </summary>
+        [Test]
+        public async Task ACertificateThatNamesAPurpose_IsAskedForAgain_ForTheSameKey()
+        {
+
+            var connected = await Connected("2.1");
+
+            await Until(() => SigningRequests.Length > 0, "Asking for the certificate of the station key", () => WhatHappened);
+
+            var first     = SigningRequests[0].CSR;
+            var old       = Issued(first, Days: 300, ClientAuth: true);
+
+            Assert.That((await csms!.Ask("CertificateSigned", new JObject(new JProperty("certificateChain", old.ExportCertificatePem()),
+                                                                         new JProperty("certificateType",  "ChargingTicketCertificate"))))["status"]?.Value<String>(),
+                        Is.EqualTo("Accepted"));
+
+            var page      = connected.StationKeyJSON();
+
+            Assert.Multiple(() => {
+                Assert.That(connected.StationKey?.IsCertified,                   Is.True);
+                Assert.That(page["extendedKeyUsages"]?.Values<String>(),         Is.EqualTo(new[] { "clientAuth" }));
+                Assert.That(page["warning"]?.Value<String>(),                    Does.Contain("clientAuth").And.Contain("asked for again"));
+                Assert.That(AChallenge().IsSignedFor([ BouncyCastle(cpoRoot) ], out _, out _), Is.False, "an app took a certificate restricted to clientAuth");
+                Assert.That(SigningRequests,                                     Has.Length.EqualTo(1), "asked again before a CSMS accepted the station again");
+            });
+
+            await connected.DisposeAsync();
+            station = null;
+
+            var again     = station = await TestStations.Booted(TestStations.New(directory), directory);
+
+            await Until(() => SigningRequests.Length > 1, "Asking again for the certificate that names clientAuth", () => WhatHappened);
+
+            var (csr, type) = SigningRequests[1];
+
+            Assert.Multiple(() => {
+                Assert.That(type,                     Is.EqualTo("ChargingTicketCertificate"));
+                Assert.That(PublicKeyOf(csr),         Is.EqualTo(PublicKeyOf(first)), "a new key was made");
+                Assert.That(ExtendedKeyUsagesOf(csr), Is.Empty, "asked for a purpose again");
+            });
+
+            var renewed   = Issued(csr, Days: 100);
+
+            Assert.That((await csms.Ask("CertificateSigned", new JObject(new JProperty("certificateChain", renewed.ExportCertificatePem()),
+                                                                        new JProperty("certificateType",  "ChargingTicketCertificate"))))["status"]?.Value<String>(),
+                        Is.EqualTo("Accepted"));
+
+            await Until(() => again.StationKeyJSON()["warning"]?.Type == JTokenType.Null, "Taking the certificate without a purpose", () => WhatHappened);
+
+            var challenge = AChallenge();
+
+            Assert.Multiple(() => {
+                Assert.That(again.StationKeyJSON()["extendedKeyUsages"]?.Values<String>(), Is.Empty);
+                Assert.That(challenge.IsSignedFor([ BouncyCastle(cpoRoot) ], out var signer, out var error), Is.True, error);
+                Assert.That(signer?.GetEncoded(), Is.EqualTo(renewed.RawData), "signed with the certificate that names clientAuth");
             });
 
         }

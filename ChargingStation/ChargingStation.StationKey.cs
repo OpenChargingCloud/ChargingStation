@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -69,8 +70,11 @@ namespace cloud.charging.open.ChargingStation
     /// SignChargingTicketCertificate, or ExtendedTriggerMessage of
     /// SignChargePointCertificate over OCPP 1.6 - and by the station itself
     /// within <see cref="RenewsDaysBefore"/> days of the certificate running
-    /// out, for the same key: a new key is made only when somebody asks for
-    /// one, on the Tickets page or with "tickets key new".
+    /// out, or where its certificate names an extended key usage - as one
+    /// does that was asked for before the key only signed (clientAuth), and
+    /// which an app refuses -, for the same key: a new key is made only
+    /// when somebody asks for one, on the Tickets page or with
+    /// "tickets key new".
     /// </para>
     /// <para>
     /// Without a certificate the station signs all the same, without
@@ -115,6 +119,8 @@ namespace cloud.charging.open.ChargingStation
         private String?         stationKeyAskedOver;
         private Int32           stationKeyRequestIds;
 
+        private readonly ConcurrentDictionary<String, String[]> stationKeyPurposes = new();
+
         #endregion
 
 
@@ -152,21 +158,65 @@ namespace cloud.charging.open.ChargingStation
         #region (private) CurrentStationKey()
 
         /// <summary>
-        /// The station key: the certified one whose certificate runs longest,
-        /// or else the newest key that waits for its certificate - or none.
+        /// The station key: the certified one whose certificate names no
+        /// extended key usage and runs longest - one that names one only where
+        /// none else is -, or else the newest key that waits for its
+        /// certificate - or none.
         /// </summary>
         private (CertificateEntry? Identity, SigningRequest? Request) CurrentStationKey()
         {
 
             var identity = Certificates.UsableByKind(StationKeyKind).
                                         Where            (entry => entry.HasPrivateKey).
-                                        OrderByDescending(entry => entry.NotAfter).
+                                        OrderBy          (entry => PurposesOf(entry).Length > 0).
+                                        ThenByDescending (entry => entry.NotAfter).
                                         FirstOrDefault   ();
 
             if (identity is not null)
                 return (identity, null);
 
             return (null, Certificates.Requests.FirstOrDefault(request => request.Kind == StationKeyKind && request.CannotBeHeldUp is null));
+
+        }
+
+        #endregion
+
+        #region (private) PurposesOf(Identity)
+
+        /// <summary>
+        /// The extended key usages the certificate of a station key names:
+        /// none, as the key only signs - but clientAuth where it was certified
+        /// before, which an app refuses (see <see cref="StationKeyKind"/>).
+        /// Read once per certificate.
+        /// </summary>
+        private String[] PurposesOf(CertificateEntry Identity)
+        {
+
+            if (stationKeyPurposes.TryGetValue(Identity.Thumbprint, out var known))
+                return known;
+
+            if (!Certificates.TryLoad(Identity, out var certificate, out _))
+                return [];
+
+            using (certificate)
+            {
+
+                String[] purposes = [.. certificate.Extensions.OfType<X509EnhancedKeyUsageExtension>().
+                                        SelectMany(usages => usages.EnhancedKeyUsages.Cast<Oid>()).
+                                        Select    (usage  => usage.Value switch {
+                                                                 "1.3.6.1.5.5.7.3.1"  => "serverAuth",
+                                                                 "1.3.6.1.5.5.7.3.2"  => "clientAuth",
+                                                                 "1.3.6.1.5.5.7.3.3"  => "codeSigning",
+                                                                 "1.3.6.1.5.5.7.3.4"  => "emailProtection",
+                                                                 "1.3.6.1.5.5.7.3.8"  => "timeStamping",
+                                                                 "1.3.6.1.5.5.7.3.9"  => "OCSPSigning",
+                                                                 "2.5.29.37.0"        => "anyExtendedKeyUsage",
+                                                                 var other            => other ?? "?"
+                                                             })];
+
+                return stationKeyPurposes[Identity.Thumbprint] = purposes;
+
+            }
 
         }
 
@@ -651,8 +701,9 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// Once a CSMS can be asked: the certificate of the station key - made
         /// where this station starts charges on tickets and has an id to sign
-        /// with - where it has none, or where it runs out within
-        /// <see cref="RenewsDaysBefore"/> days; once a day at most.
+        /// with - where it has none, where it runs out within
+        /// <see cref="RenewsDaysBefore"/> days, or where it names an extended
+        /// key usage, which an app refuses; once a day at most.
         /// </summary>
         private async Task CertifyStationKeyIfDue()
         {
@@ -687,6 +738,10 @@ namespace cloud.charging.open.ChargingStation
                     why = identity.NotAfter <= now
                               ? $"the certificate of its station key ran out on {identity.NotAfter:yyyy-MM-dd}"
                               : $"the certificate of its station key runs out on {identity.NotAfter:yyyy-MM-dd}, within {RenewsDaysBefore} days";
+
+                else if (PurposesOf(identity!) is { Length: > 0 } purposes)
+                    why = $"the certificate of its station key names an extended key usage ({String.Join(", ", purposes)}), " +
+                           "which an app that checks it for no purpose refuses: the key only signs";
 
                 else
                     return;
@@ -836,7 +891,10 @@ namespace cloud.charging.open.ChargingStation
         public JObject StationKeyJSON()
         {
 
-            var key = StationKey;
+            var key       = StationKey;
+            var purposes  = key?.IsCertified == true && CurrentStationKey().Identity is CertificateEntry identity
+                                ? PurposesOf(identity)
+                                : [];
 
             return new JObject(
                        new JProperty("keyId",        key?.KeyId),
@@ -848,6 +906,7 @@ namespace cloud.charging.open.ChargingStation
                        new JProperty("certificate",  key?.IdentityId),
                        new JProperty("issuer",       key?.Issuer),
                        new JProperty("notAfter",     key?.NotAfter?.ToString("o")),
+                       new JProperty("extendedKeyUsages", new JArray(purposes)),
                        new JProperty("askedAt",      stationKeyAskedAt?.ToString("o")),
                        new JProperty("askedOver",    stationKeyAskedOver),
                        new JProperty("warning",      key is null
@@ -855,7 +914,10 @@ namespace cloud.charging.open.ChargingStation
                                                                ? $"This station has no id in the roaming networks ('{OperatorConfiguration.SectionName}.stationId'): it signs no challenge."
                                                                : "No station key was made yet: it is made when an app first asks for a challenge, or a CSMS for its certificate."
                                                          : key.IsCertified
-                                                               ? key.NotAfter is DateTimeOffset notAfter && notAfter - TimeProvider.GetUtcNow() <= TimeSpan.FromDays(RenewsDaysBefore)
+                                                               ? purposes.Length > 0
+                                                                     ? $"The certificate of the station key names an extended key usage ({String.Join(", ", purposes)}), which an app refuses: " +
+                                                                        "the same key's certificate is asked for again, without one, when a CSMS accepts this station."
+                                                               : key.NotAfter is DateTimeOffset notAfter && notAfter - TimeProvider.GetUtcNow() <= TimeSpan.FromDays(RenewsDaysBefore)
                                                                      ? $"The certificate of the station key runs out on {notAfter:yyyy-MM-dd}."
                                                                      : null
                                                                : "The station key is not certified: an app cannot follow its challenge to the CPO's root.")
