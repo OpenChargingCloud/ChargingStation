@@ -41,7 +41,8 @@ export { queryAnswerView, readingRows, registerValues } from '@node/meters';
  *
  * Above the tabs, for all EVSEs at once: what the owner of a transaction is
  * told of the meter while the transaction runs - how often, and which
- * measurands -, as a CSMS sets it over OCPP too.
+ * measurands -, and whether the meter's public key goes with what it signed,
+ * as a CSMS sets it over OCPP too.
  *
  * The Modbus client asks one request on a connection of its own, as the
  * identity for what the request does - the one to read with for 3 and 4, the
@@ -189,6 +190,22 @@ export const metersPage: Page = {
                                 one before. <code>MeterValuesSampledData</code> (OCPP 1.6), <code>SampledDataCtrlr.TxUpdatedMeasurands</code> (OCPP 2.1).
                             </span>
                         </fieldset>
+
+                        <label>The meter's key
+                            <!-- The default first: where no option is marked as drawn, the first is what was drawn. -->
+                            <select name="publicKey" ?disabled=${!mayChange}>
+                                <option value="OncePerTransaction" ?selected=${values.publicKey === 'OncePerTransaction'}>once per transaction</option>
+                                <option value="EveryMeterValue"    ?selected=${values.publicKey === 'EveryMeterValue'}>with every meter value</option>
+                                <option value="Never"              ?selected=${values.publicKey === 'Never'}>never - a CSMS asks for it</option>
+                            </select>
+                            <span class="hint">
+                                Whether the public key of the meter goes with what it signed, at the end of a session - the key
+                                its document is checked with. Without it, a CSMS asks for it: <code>MeterPublicKey1</code>, 2, ...
+                                (OCPP 1.6), <code>FiscalMetering.PublicKey</code> at the EVSE (OCPP 2.1). The OCA paper
+                                "Signed Meter Values in OCPP" names it <code>PublicKeyWithSignedMeterValue</code>; a CSMS sets the
+                                same - <code>OCPPCommCtrlr.PublicKeyWithSignedMeterValue</code> in OCPP 2.1.
+                            </span>
+                        </label>
 
                         ${mayChange
                               ? html`
@@ -640,10 +657,12 @@ export const metersPage: Page = {
                                    .filter(box => box.checked)
                                    .map   (box => box.value);
 
+            const publicKey  = must<HTMLSelectElement>(form, 'select[name="publicKey"]').value;
+
             try
             {
 
-                sampled = await whileSaving(form, note, () => api.meterValues.save({ interval, measurands }));
+                sampled = await whileSaving(form, note, () => api.meterValues.save({ interval, measurands, publicKey }));
 
                 if (cancelled)
                     return;

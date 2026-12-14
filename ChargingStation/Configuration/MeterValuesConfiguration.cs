@@ -50,10 +50,12 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// <b>The meter's key.</b> Whether the signed value of the meter carries
     /// the public key it is signed with: PublicKeyWithSignedMeterValue of the
     /// OCA paper "Signed Meter Values in OCPP" (v1.0, 2025-02-10), a
-    /// configuration key of OCPP 1.6 - Never, OncePerTransaction (the
-    /// default) or EveryMeterValue. The meter signs the session as a whole,
-    /// and its one signed value goes with the end: the latter two say the
-    /// same here. With Never, a CSMS asks for MeterPublicKey1, 2, ...
+    /// configuration key of OCPP 1.6 and a variable of OCPPCommCtrlr in
+    /// OCPP 2.1 - Never, OncePerTransaction (the default) or
+    /// EveryMeterValue. The meter signs the session as a whole, and its one
+    /// signed value goes with the end: the latter two say the same here.
+    /// With Never, a CSMS asks for MeterPublicKey1, 2, ... in OCPP 1.6, for
+    /// FiscalMetering's PublicKey at the EVSE in OCPP 2.1.
     /// </para>
     /// </remarks>
     /// <param name="Interval_s">How many seconds apart, from the start of a transaction; 0 for none; null where the file has no opinion.</param>

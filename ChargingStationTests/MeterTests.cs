@@ -1064,7 +1064,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                     Assert.That(sampled?["context"]?.Value<String>(),                               Is.EqualTo("Transaction.End"));
                     Assert.That(sampled?["signedMeterValue"]?.Value<String>("signedMeterData"),     Is.EqualTo(document));
                     Assert.That(sampled?["signedMeterValue"]?.Value<String>("encodingMethod"),      Is.EqualTo("OCMF"));
-                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("publicKey"),           Is.EqualTo(SigningMeter.PublicKey));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sampled?["signedMeterValue"]?.Value<String>("publicKey") ?? "")),
+                                                                                                    Is.EqualTo("oca:base16:asn1:" + SigningMeter.PublicKey).IgnoreCase);
                 });
 
             }

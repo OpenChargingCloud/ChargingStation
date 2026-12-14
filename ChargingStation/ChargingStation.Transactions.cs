@@ -131,6 +131,8 @@ namespace cloud.charging.open.ChargingStation
     /// as JSON, after the OCA paper "Signed Meter Values in OCPP" (v1.0,
     /// 2025-02-10): the document in base64, and the meter's public key as
     /// the paper encodes it, unless PublicKeyWithSignedMeterValue is Never.
+    /// The key goes with the signedMeterValue of OCPP 2.1 in the same form,
+    /// and under the same setting - OCPPCommCtrlr's there.
     /// </para>
     /// </remarks>
     public partial class ChargingStation
@@ -780,10 +782,27 @@ namespace cloud.charging.open.ChargingStation
             => new OCPPv1_6.SignedMeterValue(
                    SignedMeterData:  Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Document)),
                    EncodingMethod:   "OCMF",
-                   PublicKey:        MeterPublicKeyWith != "Never" && !String.IsNullOrWhiteSpace(PublicKey)
-                                         ? OCPPv1_6.OCAPublicKey.Encode(PublicKey)
-                                         : null
+                   PublicKey:        KeyToSend(PublicKey)
                ).ToValue();
+
+        #endregion
+
+        #region (private) KeyToSend(PublicKey)
+
+        /// <summary>
+        /// The public key of the meter as it goes with a signed value, in OCPP
+        /// 1.6 and 2.1 alike: as the OCA paper "Signed Meter Values in OCPP"
+        /// (v1.0, 2025-02-10) encodes it - "oca:base16:asn1:..." in base64 -,
+        /// or none where the meter said none or PublicKeyWithSignedMeterValue
+        /// is Never. The station sends signed values with the end of a session
+        /// alone, so OncePerTransaction and EveryMeterValue send the same.
+        /// </summary>
+        /// <param name="PublicKey">The meter's public key, as hex.</param>
+        private String? KeyToSend(String? PublicKey)
+
+            => MeterPublicKeyWith != "Never" && !String.IsNullOrWhiteSpace(PublicKey)
+                   ? OCPPv1_6.OCAPublicKey.Encode(PublicKey)
+                   : null;
 
         #endregion
 
@@ -911,7 +930,7 @@ namespace cloud.charging.open.ChargingStation
                                                     Context:           started ? OCPPv2_1.ReadingContext.TransactionBegin : OCPPv2_1.ReadingContext.TransactionEnd,
                                                     Measurand:         OCPPv2_1.Measurand.Energy_Active_Import_Register,
                                                     SignedMeterValue:  payload["ocmf"]?.Value<String>() is String document
-                                                                           ? new OCPPv2_1.SignedMeterValue(document, "OCMF", PublicKey: payload["publicKey"]?.Value<String>())
+                                                                           ? new OCPPv2_1.SignedMeterValue(document, "OCMF", PublicKey: KeyToSend(payload["publicKey"]?.Value<String>()))
                                                                            : null,
                                                     UnitOfMeasure:     OCPPv2_1.UnitsOfMeasure.Wh()
                                                 )

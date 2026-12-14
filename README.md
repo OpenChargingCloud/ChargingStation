@@ -363,14 +363,18 @@ console and `/api/v1/configuration/meterValues` - each written back into
 this file, and each changed by who may edit `meters`.
 
 Its `publicKey` says whether the signed value of a session carries the public
-key of the meter over OCPP 1.6: `PublicKeyWithSignedMeterValue` of the OCA
-paper "Signed Meter Values in OCPP" (v1.0, 2025-02-10) - `Never`,
-`OncePerTransaction` (the default) or `EveryMeterValue`, the latter two the
-same here, as the one signed value goes with the end. Over OCPP 1.6 that value
-is the `SignedMeterValueType` of OCPP 2.x as JSON: the OCMF document in base64,
-`encodingMethod` `OCMF`, and the key as `oca:base16:asn1:<hex>` in base64. The
-key of the meter of each EVSE is the read-only `MeterPublicKey1`, `2`, ... - the
-one its last signed session was signed with, empty while it signed none.
+key of the meter: `PublicKeyWithSignedMeterValue` of the OCA paper "Signed
+Meter Values in OCPP" (v1.0, 2025-02-10) - `Never`, `OncePerTransaction` (the
+default) or `EveryMeterValue`, the latter two the same here, as the one signed
+value goes with the end. It is one setting too: the configuration key of OCPP
+1.6, `OCPPCommCtrlr`'s variable of OCPP 2.1, the Meters page and
+`/api/v1/configuration/meterValues`. The key goes as `oca:base16:asn1:<hex>`
+in base64 in both versions; over OCPP 1.6 the signed value is the
+`SignedMeterValueType` of OCPP 2.x as JSON, the OCMF document in base64 and
+`encodingMethod` `OCMF`. The key of the meter of each EVSE is the read-only
+`MeterPublicKey1`, `2`, ... of OCPP 1.6 and `FiscalMetering`'s `PublicKey` at
+the EVSE of OCPP 2.1 - the one its last signed session was signed with, empty
+while it signed none.
 
 One file rather than one per subject, because these are read together, changed
 together and backed up together - and because "what is this station configured

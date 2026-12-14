@@ -34,6 +34,8 @@ function someValues(): MeterValuesConfiguration {
     return {
         interval:     0,
         measurands:   [ 'Energy.Active.Import.Register' ],
+        publicKey:    'OncePerTransaction',
+        publicKeyChoices: [ 'Never', 'OncePerTransaction', 'EveryMeterValue' ],
         supported:    [ 'Energy.Active.Import.Register', 'Energy.Active.Export.Register', 'Power.Active.Import', 'Current.Import', 'Voltage', 'Frequency' ],
         maxInterval:  86400
     };
@@ -103,7 +105,8 @@ function station({ method, path, body }: Asked): unknown {
         // MeterValuesConfiguration.cs: 0 to 86400 seconds.
         if ((update.interval ?? 0) > 86400)
             return refused(400, `'interval' is ${update.interval}, which is more than 86400 seconds.`);
-        heldValues = { ...heldValues, interval: update.interval ?? heldValues.interval, measurands: update.measurands ?? heldValues.measurands };
+        heldValues = { ...heldValues, interval: update.interval ?? heldValues.interval, measurands: update.measurands ?? heldValues.measurands,
+                       publicKey: update.publicKey ?? heldValues.publicKey };
         return heldValues;
     }
 
@@ -204,9 +207,28 @@ describe('the Meters page', () => {
         await until(() => root.querySelector(`${values} .form-notice`)?.textContent === 'Saved.', 'not saved');
 
         assert.deepEqual(sent<MeterValuesUpdate>('/configuration/meterValues'),
-                         [ { interval: 60, measurands: [ 'Energy.Active.Import.Register', 'Power.Active.Import' ] } ]);
+                         [ { interval: 60, measurands: [ 'Energy.Active.Import.Register', 'Power.Active.Import' ], publicKey: 'OncePerTransaction' } ]);
         assert.equal(field(root, values, 'interval').value, '60', 'the page does not show what was saved');
         assert.equal(sent<MeterUpdate>('/configuration/meters').length, 0, 'a meter was saved along');
+
+    });
+
+    it('says whether the meter\'s key goes with what it signed, and saves Never', async () => {
+
+        const root = await opened();
+        await until(() => root.querySelector(values) !== null, 'what is told while a transaction runs is not shown');
+
+        const key = field<HTMLSelectElement>(root, values, 'publicKey');
+
+        assert.equal(key.value, 'OncePerTransaction');
+        assert.deepEqual([...key.options].map(option => option.value), [ 'OncePerTransaction', 'EveryMeterValue', 'Never' ]);
+
+        change(key, 'Never');
+        submit(root, values);
+        await until(() => root.querySelector(`${values} .form-notice`)?.textContent === 'Saved.', 'not saved');
+
+        assert.equal(sent<MeterValuesUpdate>('/configuration/meterValues')[0]?.publicKey, 'Never');
+        assert.equal(field<HTMLSelectElement>(root, values, 'publicKey').value, 'Never', 'the page does not show what was saved');
 
     });
 
@@ -238,6 +260,7 @@ describe('the Meters page', () => {
         await until(() => root.querySelector(values) !== null, 'what is told while a transaction runs is not shown');
 
         assert.equal(field(root, values, 'interval').disabled, true);
+        assert.equal(field<HTMLSelectElement>(root, values, 'publicKey').disabled, true, 'the meter\'s key can be chosen');
         assert.ok(boxes(root).every(box => box.disabled), 'a measurand can be ticked');
         assert.equal(root.querySelector(`${values} button[type="submit"]`), null, 'it offers a save');
 

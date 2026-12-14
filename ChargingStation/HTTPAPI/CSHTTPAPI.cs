@@ -1112,7 +1112,8 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// PUT /api/v1/configuration/meterValues with {"interval": 60}, and or
-        /// {"measurands": ["Energy.Active.Import.Register", "Power.Active.Import"]}.
+        /// {"measurands": ["Energy.Active.Import.Register", "Power.Active.Import"]},
+        /// and or {"publicKey": "Never"} - one of "publicKeyChoices".
         /// </summary>
         private Task<HTTPResponse> PutMeterValuesConfiguration(HTTPRequest Request)
         {

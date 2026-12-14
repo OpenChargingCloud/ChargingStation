@@ -131,7 +131,8 @@ namespace cloud.charging.open.ChargingStation
             => new (
                    new JProperty("interval",     MeterValuesInterval_s),
                    new JProperty("measurands",   new JArray(MeterValuesMeasurands)),
-                   new JProperty("publicKey",    MeterPublicKeyWith),
+                   new JProperty("publicKey",         MeterPublicKeyWith),
+                   new JProperty("publicKeyChoices",  new JArray(MeterValuesConfiguration.PublicKeyChoices)),
                    new JProperty("supported",    new JArray(MeterValuesConfiguration.SupportedMeasurands)),
                    new JProperty("maxInterval",  MeterValuesConfiguration.MaxInterval_s)
                );
@@ -494,14 +495,86 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// The setting as each version names it: three configuration keys of
-        /// OCPP 1.6, SampledDataCtrlr of OCPP 2.1.
+        /// OCPP 1.6, SampledDataCtrlr of OCPP 2.1. And the key of the meter
+        /// after the OCA paper "Signed Meter Values in OCPP" (v1.0,
+        /// 2025-02-10): PublicKeyWithSignedMeterValue and MeterPublicKey1, 2,
+        /// ... of OCPP 1.6; OCPPCommCtrlr's PublicKeyWithSignedMeterValue -
+        /// the same setting - and FiscalMetering's PublicKey at each EVSE of
+        /// OCPP 2.1.
         /// </summary>
         private void AttachMeterValues(OCPPv1_6.TestChargePointNode         ChargePoint,
                                        OCPPv2_1.CS.TestChargingStationNode  ChargingStation)
         {
+
             ChargePoint.    AddConfigurationKeySource(new MeterValueKeys(this));
             ChargingStation.AddComponent(new OCPPv2_1.SampledDataCtrlr(new SampledDataSource(this)));
+
+            foreach (var commCtrlr in ChargingStation.GetComponentConfigs<OCPPv2_1.ComponentConfig>(nameof(OCPPv2_1.OCPPCommCtrlr)))
+                commCtrlr.AddVariableConfigs([ PublicKeyWithSignedMeterValue21() ]);
+
+            foreach (var evse in EVSEs)
+                if (ChargingStation.TryGetEVSE(OCPPv2_1.EVSE_Id.Parse(evse.Id), out var evse21))
+                    evse21.AddComponent(FiscalMetering21(evse.Id));
+
         }
+
+        #endregion
+
+        #region (private) PublicKeyWithSignedMeterValue21() / FiscalMetering21(EVSEId)
+
+        /// <summary>
+        /// OCPPCommCtrlr's PublicKeyWithSignedMeterValue of OCPP 2.1, as the
+        /// OCA paper names it there: the setting of this station that OCPP 1.6
+        /// names so too - in place of the one the component was made with,
+        /// which is the component's own.
+        /// </summary>
+        private OCPPv2_1.VariableConfig PublicKeyWithSignedMeterValue21()
+
+            => new (
+                   Name:             OCPPv1_6.ConfigurationKey.Keys.PublicKeyWithSignedMeterValue,
+                   ValueGetter:      () => MeterPublicKeyWith,
+                   ValueSetter:      (value, oldValue) => TryUpdateMeterValues(new JObject(new JProperty("publicKey", value ?? "")), out var error, out _)
+                                                       ? OCPPv2_1.ValueSetterResponse.Accepted(MeterPublicKeyWith)
+                                                       : OCPPv2_1.ValueSetterResponse.Rejected(MeterPublicKeyWith, "InvalidValue", error),
+                   Attributes:       new OCPPv2_1.VariableAttribute(
+                                         Mutability:  OCPPv2_1.MutabilityTypes.ReadWrite
+                                     ),
+                   Characteristics:  new OCPPv2_1.VariableCharacteristics(
+                                         DataType:    OCPPv2_1.DataTypes.OptionList,
+                                         ValuesList:  MeterValuesConfiguration.PublicKeyChoices
+                                     ),
+                   Description:      I18NString.Create("Whether the public key of the meter goes with a signed meter value: Never, OncePerTransaction or EveryMeterValue.")
+               );
+
+        /// <summary>
+        /// FiscalMetering at an EVSE of OCPP 2.1, as the OCA paper has it: its
+        /// PublicKey, read only - the key of the meter of the EVSE as the
+        /// paper encodes it, the one its last signed session was signed with,
+        /// and empty while it signed none.
+        /// </summary>
+        /// <param name="EVSEId">The EVSE.</param>
+        private OCPPv2_1.ComponentConfig FiscalMetering21(Byte EVSEId)
+
+            => new (
+                   Name:             "FiscalMetering",
+                   EVSE:             new OCPPv2_1.EVSE(OCPPv2_1.EVSE_Id.Parse(EVSEId)),
+                   VariableConfigs:  [
+                                         new OCPPv2_1.VariableConfig(
+                                             Name:             "PublicKey",
+                                             ValueGetter:      () => MeterPublicKeyOf(EVSEId) is String hex
+                                                                         ? OCPPv1_6.OCAPublicKey.Encode(hex)
+                                                                         : "",
+                                             Attributes:       new OCPPv2_1.VariableAttribute(
+                                                                   Mutability:  OCPPv2_1.MutabilityTypes.ReadOnly
+                                                               ),
+                                             Characteristics:  new OCPPv2_1.VariableCharacteristics(
+                                                                   DataType:    OCPPv2_1.DataTypes.String
+                                                               ),
+                                             Description:      I18NString.Create("The public key of the meter of this EVSE, as the OCA paper \"Signed Meter Values in OCPP\" encodes it.")
+                                         )
+                                     ],
+                   Description:      I18NString.Create("The meter of this EVSE that signs what a charge cost in energy.")
+               );
 
         #endregion
 

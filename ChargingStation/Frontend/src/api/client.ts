@@ -198,19 +198,25 @@ export interface MeterLink {
  * runs: every interval seconds - 0 for never - the measurands listed, of
  * those the station's meters measure. Over OCPP 1.6 MeterValueSampleInterval
  * and MeterValuesSampledData, over 2.1 SampledDataCtrlr's TxUpdatedInterval
- * and TxUpdatedMeasurands.
+ * and TxUpdatedMeasurands. And when the signed value of the meter carries its
+ * public key - PublicKeyWithSignedMeterValue of the OCA paper "Signed Meter
+ * Values in OCPP", a configuration key of 1.6 and OCPPCommCtrlr's in 2.1 -,
+ * one of publicKeyChoices.
  */
 export interface MeterValuesConfiguration {
-    interval:     number;
-    measurands:   string[];
-    supported:    string[];
-    maxInterval:  number;
+    interval:          number;
+    measurands:        string[];
+    publicKey:         string;
+    publicKeyChoices:  string[];
+    supported:         string[];
+    maxInterval:       number;
 }
 
 /** What a PUT to the meter values carries; what is left out stays. */
 export interface MeterValuesUpdate {
     interval?:    number;
     measurands?:  string[];
+    publicKey?:   string;
 }
 
 /** What a charge on a ticket may take at the most: each limit optional. */
