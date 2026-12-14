@@ -92,11 +92,18 @@ namespace cloud.charging.open.ChargingStation
         /// keeps are a static field of another part of this class, whose
         /// initializers run in no order one could rely on. A kind is defined
         /// once per name, and the same one comes back every time.
+        /// <para>
+        /// It only signs: its signing request names no extended key usage, as
+        /// the one for the same key again does, so that an app checks its
+        /// certificate against the CPO's roots without naming a purpose the
+        /// certificate is restricted to - and a TLS client's certificate of
+        /// the same roots, which names clientAuth, is none it takes for it.
+        /// </para>
         /// </remarks>
         public static CertificateKind StationKeyKind
             => CertificateKind.Define("stationKey", CertificateGroup.Credential,
                                      "station key - what this station signs its challenge to an app with, before the app hands it a charging ticket, with its private key",
-                                     "a station key", "tickets/stationKey", 17);
+                                     "a station key", "tickets/stationKey", 17, SignsOnly: true);
 
         /// <summary>
         /// The algorithm of the station key, as the certificate store names it.

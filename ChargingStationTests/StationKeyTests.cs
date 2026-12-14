@@ -346,6 +346,18 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                         CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions).
                    PublicKey.ExportSubjectPublicKeyInfo();
 
+        /// <summary>
+        /// The extended key usages a signing request asks for.
+        /// </summary>
+        private static String[] ExtendedKeyUsagesOf(String CSR)
+
+            => [.. CertificateRequest.LoadSigningRequestPem(CSR,
+                                                            HashAlgorithmName.SHA256,
+                                                            CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions).
+                   CertificateExtensions.OfType<X509EnhancedKeyUsageExtension>().
+                   SelectMany(usages => usages.EnhancedKeyUsages.Cast<Oid>()).
+                   Select(usage => usage.Value ?? "")];
+
         private static Org.BouncyCastle.X509.X509Certificate BouncyCastle(X509Certificate2 Certificate)
             => new Org.BouncyCastle.X509.X509CertificateParser().ReadCertificate(Certificate.RawData);
 
@@ -502,6 +514,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             var key         = connected.StationKey;
 
             Assert.Multiple(() => {
+                Assert.That(ExtendedKeyUsagesOf(csr),                 Is.Empty, "the station key asks for a purpose its certificate would be restricted to");
                 Assert.That(type,                                     Is.EqualTo("ChargingTicketCertificate"));
                 Assert.That(key,                                      Is.Not.Null);
                 Assert.That(key?.IsCertified,                         Is.False);
