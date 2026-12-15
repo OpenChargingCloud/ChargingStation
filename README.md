@@ -369,9 +369,9 @@ default) or `EveryMeterValue`, the latter two the same here, as the one signed
 value goes with the end. It is one setting too: the configuration key of OCPP
 1.6, `OCPPCommCtrlr`'s variable of OCPP 2.1, the Meters page and
 `/api/v1/configuration/meterValues`. The key goes as `oca:base16:asn1:<hex>`
-in base64 in both versions; over OCPP 1.6 the signed value is the
-`SignedMeterValueType` of OCPP 2.x as JSON, the OCMF document in base64 and
-`encodingMethod` `OCMF`. The key of the meter of each EVSE is the read-only
+in base64 in both versions, and so does the OCMF document as
+`signedMeterData`, with `encodingMethod` `OCMF`; over OCPP 1.6 the signed
+value is the `SignedMeterValueType` of OCPP 2.x as JSON. The key of the meter of each EVSE is the read-only
 `MeterPublicKey1`, `2`, ... of OCPP 1.6 and `FiscalMetering`'s `PublicKey` at
 the EVSE of OCPP 2.1 - the one its last signed session was signed with, empty
 while it signed none.

@@ -1062,7 +1062,8 @@ namespace cloud.charging.open.ChargingStation.Tests
                     Assert.That(ended.Value<String>("eventType"),                                   Is.EqualTo("Ended"));
                     Assert.That(sampled?.Value<Decimal>("value"),                                   Is.EqualTo(112500m), "the end is not the reading the meter signed");
                     Assert.That(sampled?["context"]?.Value<String>(),                               Is.EqualTo("Transaction.End"));
-                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("signedMeterData"),     Is.EqualTo(document));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sampled?["signedMeterValue"]?.Value<String>("signedMeterData") ?? "")),
+                                                                                                    Is.EqualTo(document), "the document is not in base64");
                     Assert.That(sampled?["signedMeterValue"]?.Value<String>("encodingMethod"),      Is.EqualTo("OCMF"));
                     Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sampled?["signedMeterValue"]?.Value<String>("publicKey") ?? "")),
                                                                                                     Is.EqualTo("oca:base16:asn1:" + SigningMeter.PublicKey).IgnoreCase);

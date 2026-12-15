@@ -131,7 +131,8 @@ namespace cloud.charging.open.ChargingStation
     /// as JSON, after the OCA paper "Signed Meter Values in OCPP" (v1.0,
     /// 2025-02-10): the document in base64, and the meter's public key as
     /// the paper encodes it, unless PublicKeyWithSignedMeterValue is Never.
-    /// The key goes with the signedMeterValue of OCPP 2.1 in the same form,
+    /// In OCPP 2.1 the document of the signedMeterValue is in base64 too, as
+    /// OCPP 2.1 and the paper say, and the key goes with it in the same form
     /// and under the same setting - OCPPCommCtrlr's there.
     /// </para>
     /// </remarks>
@@ -780,10 +781,23 @@ namespace cloud.charging.open.ChargingStation
                                      String?  PublicKey)
 
             => new OCPPv1_6.SignedMeterValue(
-                   SignedMeterData:  Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Document)),
+                   SignedMeterData:  Base64Of(Document),
                    EncodingMethod:   "OCMF",
                    PublicKey:        KeyToSend(PublicKey)
                ).ToValue();
+
+        #endregion
+
+        #region (private static) Base64Of(Document)
+
+        /// <summary>
+        /// A signed document as signedMeterData has it, in OCPP 1.6 after the
+        /// OCA paper and in OCPP 2.1 alike: its UTF-8 bytes in base64.
+        /// </summary>
+        /// <param name="Document">The OCMF document.</param>
+        private static String Base64Of(String Document)
+
+            => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(Document));
 
         #endregion
 
@@ -930,7 +944,7 @@ namespace cloud.charging.open.ChargingStation
                                                     Context:           started ? OCPPv2_1.ReadingContext.TransactionBegin : OCPPv2_1.ReadingContext.TransactionEnd,
                                                     Measurand:         OCPPv2_1.Measurand.Energy_Active_Import_Register,
                                                     SignedMeterValue:  payload["ocmf"]?.Value<String>() is String document
-                                                                           ? new OCPPv2_1.SignedMeterValue(document, "OCMF", PublicKey: KeyToSend(payload["publicKey"]?.Value<String>()))
+                                                                           ? new OCPPv2_1.SignedMeterValue(Base64Of(document), "OCMF", PublicKey: KeyToSend(payload["publicKey"]?.Value<String>()))
                                                                            : null,
                                                     UnitOfMeasure:     OCPPv2_1.UnitsOfMeasure.Wh()
                                                 )
