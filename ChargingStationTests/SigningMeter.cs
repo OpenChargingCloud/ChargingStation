@@ -122,6 +122,16 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// <summary>Hands out a document whose signature is not of its payload.</summary>
         public Boolean       Tampers          { get; set; }
 
+        /// <summary>
+        /// Signs the reading a session begins at on its own, and shows it while
+        /// the session runs, as the meter of the session model does since it
+        /// does that; a meter of before shows no document then.
+        /// </summary>
+        public Boolean       SignsTheBegin    { get; set; }
+
+        /// <summary>The document of the reading the running session began at, where it signs one.</summary>
+        public String?       BeginDocument    { get; private set; }
+
         #endregion
 
         #region Constructor(s)
@@ -331,7 +341,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                     if (Point >= MeterSessionModel.CurrentSessionId && Point < MeterSessionModel.CurrentSessionId + MeterSessionModel.SessionIdLength)
                         return MeterSessionModel.Encode(Meter.Current, MeterSessionModel.SessionIdLength)[Point - MeterSessionModel.CurrentSessionId];
 
-                    var document = Meter.Running is null ? Meter.Document : null;
+                    var document = Meter.Running is null ? Meter.Document : Meter.BeginDocument;
                     var key      = document is not null ? PublicKey : null;
 
                     if (Point == MeterSessionModel.PublicKeyLength)
@@ -410,12 +420,15 @@ namespace cloud.charging.open.ChargingStation.Tests
                         ["tariffText"]          = TariffText
                     });
 
-                    Running       = SessionId ?? "";
-                    RunningSince  = DateTimeOffset.UtcNow;
-                    Current       = SessionId;
-                    Document = null;
+                    Running        = SessionId ?? "";
+                    RunningSince   = DateTimeOffset.UtcNow;
+                    Current        = SessionId;
+                    Document       = null;
+                    BeginDocument  = SignsTheBegin
+                                         ? Sign(Starts[^1], [ Reading(RunningSince, "B", Counter) ], Tampers)
+                                         : null;
                     Changes.Clear();
-                    Waiting       = null;
+                    Waiting        = null;
 
                     return (0, "");
 
@@ -438,9 +451,10 @@ namespace cloud.charging.open.ChargingStation.Tests
                     if (parameters.GetValueOrDefault("tariffText") is String tariff)
                         parameters["tariffText"] = String.Join("|", Changes.Select(change => change.TariffText).Where(text => text is not null).Prepend(tariff));
 
-                    Current  = Running;
-                    Running  = null;
-                    Waiting  = null;
+                    Current        = Running;
+                    Running        = null;
+                    Waiting        = null;
+                    BeginDocument  = null;
                     Document = Signed(parameters, RunningSince, DateTimeOffset.UtcNow, Counter, Counter + PerSession, Tampers, Changes.Select(change => (change.At, change.Value)));
                     Counter += PerSession;
 
@@ -504,6 +518,19 @@ namespace cloud.charging.open.ChargingStation.Tests
                                     Decimal                               To,
                                     Boolean                               Tampered = false,
                                     IEnumerable<(DateTimeOffset At, Decimal Value)>?  Changes = null)
+
+            => Sign(Parameters,
+                    [ .. (Changes ?? []).Select(change => Reading(change.At, "T", change.Value)).
+                             Prepend(Reading(Began, "B", From)).
+                             Append (Reading(Ended, "E", To)) ],
+                    Tampered);
+
+        /// <summary>
+        /// An OCMF document of the given readings, signed with the fixtures' key.
+        /// </summary>
+        private static String Sign(IReadOnlyDictionary<String, String?>  Parameters,
+                                   IEnumerable<JObject>                  Readings,
+                                   Boolean                               Tampered)
         {
 
             var payload = new JObject(
@@ -536,11 +563,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                 payload["CI"] = chargePoint;
             }
 
-            payload["RD"] = new JArray(
-                                (Changes ?? []).Select(change => Reading(change.At, "T", change.Value)).
-                                    Prepend(Reading(Began, "B", From)).
-                                    Append (Reading(Ended, "E", To))
-                            );
+            payload["RD"] = new JArray(Readings);
 
             var text = payload.ToString(Formatting.None);
 

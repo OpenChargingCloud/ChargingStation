@@ -157,13 +157,14 @@ namespace cloud.charging.open.ChargingStation.Tests
                        new JProperty("timeout",  120)
                    ));
 
-        private Task<JObject> Start(UInt64? EVSE = 1)
+        private Task<JObject> Start(UInt64?   EVSE    = 1,
+                                    JObject?  Limit   = null)
         {
 
             var payload = new JObject(
                               new JProperty("remoteStartId",     RemoteStartId),
                               new JProperty("idToken",           new JObject(new JProperty("idToken", PaidToken), new JProperty("type", "Central"))),
-                              new JProperty("transactionLimit",  new JObject(new JProperty("maxCost", 50)))
+                              new JProperty("transactionLimit",  Limit ?? new JObject(new JProperty("maxCost", 50)))
                           );
 
             if (EVSE is UInt64 evse)
@@ -332,6 +333,155 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That((await Start()).Value<String>("status"),             Is.EqualTo("Accepted"));
             Assert.That(EVSE["session"]?.Value<String>("method"),            Is.EqualTo("Remote"));
+
+        }
+
+        #endregion
+
+
+        #region TheEnergyOfTheCSMSsLimit_EndsTheCharge_AsEnergyLimitReached()
+
+        /// <summary>
+        /// The CSMS starts a charge limited to 2 Wh: once it took them, the
+        /// station ends it, told as EnergyLimitReached. A cost in the same
+        /// limit is not counted here: this station has no tariff.
+        /// </summary>
+        [Test]
+        public async Task TheEnergyOfTheCSMSsLimit_EndsTheCharge_AsEnergyLimitReached()
+        {
+
+            await Registered();
+            await PaymentStarted();
+
+            var started = await Start(Limit: new JObject(
+                                                 new JProperty("maxEnergy",  2),
+                                                 new JProperty("maxCost",    50)
+                                             ));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            var events = await Sent("TransactionEvent", 2);
+
+            Assert.Multiple(() => {
+                Assert.That(events[1].Value<String>("eventType"),                          Is.EqualTo("Ended"));
+                Assert.That(events[1].Value<String>("triggerReason"),                      Is.EqualTo("EnergyLimitReached"));
+                Assert.That(events[1]["transactionInfo"]?.Value<String>("stoppedReason"),  Is.EqualTo("EnergyLimitReached"));
+                Assert.That(EVSE["session"]?.Type,                                         Is.Not.EqualTo(JTokenType.Object), "the session runs on");
+            });
+
+        }
+
+        #endregion
+
+        #region TheTimeOfTheCSMSsLimit_EndsTheCharge_AsTimeLimitReached()
+
+        /// <summary>
+        /// The CSMS starts a charge limited to 2 seconds: then the station ends
+        /// it, told as TimeLimitReached.
+        /// </summary>
+        [Test]
+        public async Task TheTimeOfTheCSMSsLimit_EndsTheCharge_AsTimeLimitReached()
+        {
+
+            await Registered();
+
+            var started = await Start(Limit: new JObject(new JProperty("maxTime", 2)));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            var events = await Sent("TransactionEvent", 2);
+
+            Assert.Multiple(() => {
+                Assert.That(events[1].Value<String>("triggerReason"),                      Is.EqualTo("TimeLimitReached"));
+                Assert.That(events[1]["transactionInfo"]?.Value<String>("stoppedReason"),  Is.EqualTo("TimeLimitReached"));
+            });
+
+        }
+
+        #endregion
+
+        #region ALimitInTheAnswerToATransactionEvent_IsKeptToFromThenOn()
+
+        /// <summary>
+        /// The CSMS raises the limit in its answer to a TransactionEvent, as
+        /// OCPP 2.1 lets it: a charge started for 2 seconds runs on past them,
+        /// held to the hour it was raised to.
+        /// </summary>
+        [Test]
+        public async Task ALimitInTheAnswerToATransactionEvent_IsKeptToFromThenOn()
+        {
+
+            await Registered();
+
+            csms!.TransactionLimit = new JObject(new JProperty("maxTime", 3600));
+
+            var started = await Start(Limit: new JObject(new JProperty("maxTime", 2)));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            Assert.That(await Within(() => station!.Log.Recent(500).Any(entry => entry.Message.Contains("holds the charge to 60 minutes from now on"))), Is.True,
+                        "the station did not take the limit of the answer");
+
+            await Task.Delay(TimeSpan.FromSeconds(4));
+
+            Assert.Multiple(() => {
+                Assert.That(station!.Transactions.RunningAt(1),  Is.Not.Null, "ended at the limit it started with");
+                Assert.That(csms.Requests("TransactionEvent").Select(request => request[3]?.Value<String>("eventType")), Has.No.Member("Ended"));
+            });
+
+        }
+
+        #endregion
+
+        #region ATriggeredTransactionEvent_BringsTheRaisedLimitAtOnce()
+
+        /// <summary>
+        /// The CSMS raises a limit when it wants to, not only when the station
+        /// happens to send: it asks for a TransactionEvent with a
+        /// TriggerMessage, and its answer to that one raises the limit - before
+        /// the charge ends at the one it started with. Asked where nothing
+        /// charges, the station says no.
+        /// </summary>
+        [Test]
+        public async Task ATriggeredTransactionEvent_BringsTheRaisedLimitAtOnce()
+        {
+
+            await Registered();
+
+            var nothing = await Ask("TriggerMessage", new JObject(
+                                        new JProperty("requestedMessage",  "TransactionEvent"),
+                                        new JProperty("evse",              new JObject(new JProperty("id", 1)))
+                                    ));
+
+            Assert.That(nothing.Value<String>("status"), Is.EqualTo("Rejected"), nothing.ToString(Formatting.None));
+
+            var started = await Start(Limit: new JObject(new JProperty("maxTime", 4)));
+
+            Assert.That(started.Value<String>("status"), Is.EqualTo("Accepted"), started.ToString(Formatting.None));
+
+            Assert.That(await Within(() => station!.Transactions.RunningAt(1) is not null), Is.True, "the charge did not start");
+
+            csms!.TransactionLimit = new JObject(new JProperty("maxTime", 3600));
+
+            var triggered = await Ask("TriggerMessage", new JObject(
+                                          new JProperty("requestedMessage",  "TransactionEvent"),
+                                          new JProperty("evse",              new JObject(new JProperty("id", 1)))
+                                      ));
+
+            Assert.That(triggered.Value<String>("status"), Is.EqualTo("Accepted"), triggered.ToString(Formatting.None));
+
+            Assert.That(await Within(() => csms.Requests("TransactionEvent").Any(request => request[3]?.Value<String>("triggerReason") == "Trigger")), Is.True,
+                        "no TransactionEvent was sent for the TriggerMessage");
+
+            Assert.That(await Within(() => station!.Log.Recent(500).Any(entry => entry.Message.Contains("holds the charge to 60 minutes from now on"))), Is.True,
+                        "the station did not take the limit of the answer");
+
+            await Task.Delay(TimeSpan.FromSeconds(5));
+
+            Assert.Multiple(() => {
+                Assert.That(station!.Transactions.RunningAt(1),  Is.Not.Null, "ended at the limit it started with");
+                Assert.That(csms.Requests("TransactionEvent").Select(request => request[3]?.Value<String>("eventType")), Has.No.Member("Ended"));
+            });
 
         }
 

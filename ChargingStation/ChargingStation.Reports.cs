@@ -159,6 +159,18 @@ namespace cloud.charging.open.ChargingStation
 
             ChargingStation.OnTriggerMessageByOwner = (request, cancellationToken) => {
 
+                // A TransactionEvent of the transactions under way, at the EVSE
+                // asked for or at all of them: rejected where none is.
+                if (request.RequestedMessage == OCPPv2_1.MessageTrigger.TransactionEvent)
+                    return Task.FromResult<OCPPv2_1.CS.TriggerMessageResponse?>(
+                               new OCPPv2_1.CS.TriggerMessageResponse(
+                                   request,
+                                   RunningToTrigger(request.EVSE).Length > 0
+                                       ? OCPPv2_1.TriggerMessageStatus.Accepted
+                                       : OCPPv2_1.TriggerMessageStatus.Rejected
+                               )
+                           );
+
                 var message = NameOfSent(request.RequestedMessage.ToString());
 
                 // A certificate asked for, a CustomTrigger and everything
@@ -199,6 +211,13 @@ namespace cloud.charging.open.ChargingStation
             };
 
             ChargingStation.OCPP.OUT.OnTriggerMessageResponseSent += (timestamp, sender, connection, request, response, runtime, result, cancellationToken) => {
+
+                if (response.Status           == OCPPv2_1.TriggerMessageStatus.Accepted &&
+                    request.RequestedMessage  == OCPPv2_1.MessageTrigger.TransactionEvent)
+                {
+                    TriggeredTransactionEvents(request.EVSE);
+                    return Task.CompletedTask;
+                }
 
                 if (response.Status == OCPPv2_1.TriggerMessageStatus.Accepted &&
                     NameOfSent(request.RequestedMessage.ToString()) is String message)

@@ -386,37 +386,60 @@ namespace cloud.charging.open.ChargingStation
         #region (private class) TicketWatch
 
         /// <summary>
-        /// A charge on a ticket whose limits are looked at: its session, the
-        /// limits, what the meter of its EVSE said when it began, and the
-        /// timer that looks.
+        /// A charge whose limits are looked at - one on a ticket, or one the
+        /// CSMS started or answered with a limit: its session, the energy and
+        /// the time it is held to, what the meter of its EVSE said when it
+        /// began, and the timer that looks. The limits of the CSMS may be
+        /// raised while it runs; they are read and changed under the watch.
         /// </summary>
         private sealed class TicketWatch(ChargingSession  Session,
-                                         StationTicketLimits     Limits,
-                                         Decimal?         MeterStart_Wh)
+                                         Decimal?         KWh,
+                                         TimeSpan?        MaxTime,
+                                         Decimal?         MeterStart_Wh,
+                                         Boolean          ByTheCSMS)
         {
             public ChargingSession  Session        { get; } = Session;
-            public StationTicketLimits     Limits         { get; } = Limits;
+            public Decimal?         KWh            { get; set; } = KWh;
+            public TimeSpan?        MaxTime        { get; set; } = MaxTime;
             public Decimal?         MeterStart_Wh  { get; } = MeterStart_Wh;
+            public Boolean          ByTheCSMS      { get; } = ByTheCSMS;
             public ITimer?          Timer          { get; set; }
         }
 
         #endregion
 
-        #region (private) WatchTicketLimits(EVSEId, Session, Limits) / StopWatching(EVSEId, Watch) / StopWatchingTicketLimits()
+        #region (private) WatchTicketLimits(EVSEId, Session, Limits) / WatchLimits(...) / StopWatching(EVSEId, Watch) / StopWatchingTicketLimits()
 
         /// <summary>
         /// Look every second at whether a charge on a ticket took the energy
         /// or ran the time it is held to, and end it when it did.
         /// </summary>
-        private void WatchTicketLimits(Byte             EVSEId,
-                                       ChargingSession  Session,
-                                       StationTicketLimits     Limits)
+        private void WatchTicketLimits(Byte                 EVSEId,
+                                       ChargingSession      Session,
+                                       StationTicketLimits  Limits)
+
+            => WatchLimits(EVSEId,
+                           Session,
+                           Limits.KWh,
+                           Limits.Minutes is UInt32 minutes ? TimeSpan.FromMinutes(minutes) : null,
+                           ByTheCSMS: false);
+
+        /// <summary>
+        /// Look every second at whether a charge took the energy or ran the
+        /// time it is held to, and end it when it did: EnergyLimitReached,
+        /// TimeLimitReached - as every other end, to its owner and its copies.
+        /// </summary>
+        private void WatchLimits(Byte             EVSEId,
+                                 ChargingSession  Session,
+                                 Decimal?         KWh,
+                                 TimeSpan?        MaxTime,
+                                 Boolean          ByTheCSMS)
         {
 
-            if (Limits.KWh is null && Limits.Minutes is null)
+            if (KWh is null && MaxTime is null)
                 return;
 
-            var watch    = new TicketWatch(Session, Limits, Transactions.RunningAt(EVSEId)?.MeterStart_Wh);
+            var watch    = new TicketWatch(Session, KWh, MaxTime, Transactions.RunningAt(EVSEId)?.MeterStart_Wh, ByTheCSMS);
 
             if (ticketWatches.TryRemove(EVSEId, out var before))
                 before.Timer?.Dispose();
@@ -431,7 +454,7 @@ namespace cloud.charging.open.ChargingStation
         }
 
         /// <summary>
-        /// Stop looking at the limits of a charge on a ticket.
+        /// Stop looking at the limits of a charge.
         /// </summary>
         private void StopWatching(Byte         EVSEId,
                                   TicketWatch  Watch)
@@ -444,8 +467,8 @@ namespace cloud.charging.open.ChargingStation
         }
 
         /// <summary>
-        /// Stop looking at the limits of every charge on a ticket - what a
-        /// station does when it stops.
+        /// Stop looking at the limits of every charge - what a station does
+        /// when it stops.
         /// </summary>
         private void StopWatchingTicketLimits()
         {
@@ -456,11 +479,77 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
+        #region (private) LimitsOfTheCSMS(EVSEId, Session, Limits)
+
+        /// <summary>
+        /// The CSMS limits a charge it started, or the one running under a
+        /// transaction it answered: the energy and the time of OCPP 2.1's
+        /// transactionLimit are kept to from now on - a limit given anew
+        /// replaces the one before, which is how the CSMS raises it while the
+        /// charge runs. A cost or a state of charge is not counted here: this
+        /// station has no tariff, and knows no state of charge.
+        /// </summary>
+        private void LimitsOfTheCSMS(Byte                         EVSEId,
+                                     ChargingSession              Session,
+                                     OCPPv2_1.TransactionLimits   Limits)
+        {
+
+            var kWh      = Limits.MaxEnergy?.kWh;
+            var maxTime  = Limits.MaxTime;
+
+            if (kWh is null && maxTime is null)
+                return;
+
+            if (ticketWatches.TryGetValue(EVSEId, out var watch) && ReferenceEquals(watch.Session, Session))
+            {
+
+                // A charge on a ticket is held to what its ticket says, and
+                // to nothing the CSMS says instead.
+                if (!watch.ByTheCSMS)
+                {
+                    Log.Notice($"EVSE {EVSEId}: the CSMS gave a limit to a charge on a charging ticket, which keeps the limits of its ticket.", "ocpp", "tickets", "transactions");
+                    return;
+                }
+
+                lock (watch)
+                {
+                    if (kWh     is not null) watch.KWh      = kWh;
+                    if (maxTime is not null) watch.MaxTime  = maxTime;
+                }
+
+                Log.Info($"EVSE {EVSEId}: the CSMS holds the charge to {LimitsText(watch)} from now on.", "ocpp", "transactions");
+
+                return;
+
+            }
+
+            WatchLimits(EVSEId, Session, kWh, maxTime, ByTheCSMS: true);
+
+            Log.Info($"EVSE {EVSEId}: the CSMS holds the charge to {LimitsText(kWh, maxTime)}.", "ocpp", "transactions");
+
+        }
+
+        private static String LimitsText(TicketWatch Watch)
+        {
+            lock (Watch)
+                return LimitsText(Watch.KWh, Watch.MaxTime);
+        }
+
+        private static String LimitsText(Decimal?   KWh,
+                                         TimeSpan?  MaxTime)
+
+            => String.Join(" and ", new[] {
+                                        KWh     is Decimal  kWh  ? $"{kWh:0.###} kWh"                     : null,
+                                        MaxTime is TimeSpan time ? $"{time.TotalMinutes:0.##} minutes" : null
+                                    }.OfType<String>());
+
+        #endregion
+
         #region (private) CheckTicketLimits(EVSEId, Watch)
 
         /// <summary>
-        /// End a charge on a ticket that took the energy or ran the time it is
-        /// held to: EnergyLimitReached, TimeLimitReached. A session that ended
+        /// End a charge that took the energy or ran the time it is held to:
+        /// EnergyLimitReached, TimeLimitReached. A session that ended
         /// otherwise is looked at no more.
         /// </summary>
         private void CheckTicketLimits(Byte         EVSEId,
@@ -471,7 +560,6 @@ namespace cloud.charging.open.ChargingStation
             {
 
                 var session = Watch.Session;
-                var limits  = Watch.Limits;
 
                 if (!sessions.TryGetValue(EVSEId, out var running) || !ReferenceEquals(running, session))
                 {
@@ -479,12 +567,21 @@ namespace cloud.charging.open.ChargingStation
                     return;
                 }
 
+                Decimal?   kWh;
+                TimeSpan?  maxTime;
+
+                lock (Watch)
+                {
+                    kWh      = Watch.KWh;
+                    maxTime  = Watch.MaxTime;
+                }
+
                 var now      = TimeProvider.GetUtcNow();
                 var energy   = EnergyOf(EVSEId, session, Watch.MeterStart_Wh, now);
 
-                TransactionStop? reached = limits.KWh is Decimal kWh && energy >= kWh
+                TransactionStop? reached = kWh is Decimal most && energy >= most
                                                ? TransactionStop.EnergyLimitReached
-                                               : limits.Minutes is UInt32 minutes && now - session.StartedAt >= TimeSpan.FromMinutes(minutes)
+                                               : maxTime is TimeSpan longest && now - session.StartedAt >= longest
                                                      ? TransactionStop.TimeLimitReached
                                                      : null;
 
@@ -500,15 +597,19 @@ namespace cloud.charging.open.ChargingStation
                 SetCharging(EVSEId, false);
                 SessionEnded(EVSEId, reached.Value);
 
+                var what = Watch.ByTheCSMS
+                               ? "the charge the CSMS limited"
+                               : $"the charge on the charging ticket {session.TokenUID}";
+
                 Log.Notice(reached == TransactionStop.EnergyLimitReached
-                               ? $"EVSE {EVSEId}: the charge on the charging ticket {session.TokenUID} took the {limits.KWh} kWh it is held to, and was ended."
-                               : $"EVSE {EVSEId}: the charge on the charging ticket {session.TokenUID} ran the {limits.Minutes} minutes it is held to, and was ended.",
-                           "tickets", "transactions");
+                               ? $"EVSE {EVSEId}: {what} took the {kWh:0.###} kWh it is held to, and was ended."
+                               : $"EVSE {EVSEId}: {what} ran the {maxTime!.Value.TotalMinutes:0.##} minutes it is held to, and was ended.",
+                           Watch.ByTheCSMS ? "ocpp" : "tickets", "transactions");
 
             }
             catch (Exception e)
             {
-                Log.Warning($"EVSE {EVSEId}: the limits of the charge on a charging ticket could not be looked at: {e.Message}", "tickets", "transactions");
+                Log.Warning($"EVSE {EVSEId}: the limits of a charge could not be looked at: {e.Message}", "tickets", "transactions");
             }
 
         }

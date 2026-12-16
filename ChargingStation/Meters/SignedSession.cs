@@ -78,6 +78,7 @@ namespace cloud.charging.open.ChargingStation.Meters
     /// <param name="Verification">What ChargyCore said of the document and the key.</param>
     /// <param name="StartValue">The reading it began at, in kWh, as the document says.</param>
     /// <param name="StopValue">The reading it ended at, in kWh, as the document says.</param>
+    /// <param name="BeginDocument">The OCMF document of the reading it began at, signed on its own when it began, where the meter signs one.</param>
     public sealed record SignedSession(String              Id,
                                        Byte                EVSE,
                                        DateTimeOffset      StartedAt,
@@ -92,7 +93,8 @@ namespace cloud.charging.open.ChargingStation.Meters
                                        String?             PublicKey           = null,
                                        String?             Verification        = null,
                                        Decimal?            StartValue          = null,
-                                       Decimal?            StopValue           = null)
+                                       Decimal?            StopValue           = null,
+                                       String?             BeginDocument       = null)
     {
 
         #region Properties
@@ -136,6 +138,7 @@ namespace cloud.charging.open.ChargingStation.Meters
             Add("verification",        Verification);
             Add("ocmf",                Document);
             Add("publicKey",           PublicKey);
+            Add("beginOcmf",           BeginDocument);
 
             return json;
 
@@ -171,7 +174,8 @@ namespace cloud.charging.open.ChargingStation.Meters
                        Text(JSON, "publicKey"),
                        Text(JSON, "verification"),
                        JSON["startValue"]?.Type is JTokenType.Float or JTokenType.Integer ? JSON["startValue"]!.AsDecimal() : null,
-                       JSON["stopValue"]?. Type is JTokenType.Float or JTokenType.Integer ? JSON["stopValue"]!. AsDecimal() : null
+                       JSON["stopValue"]?. Type is JTokenType.Float or JTokenType.Integer ? JSON["stopValue"]!. AsDecimal() : null,
+                       Text(JSON, "beginOcmf")
                    );
 
         }

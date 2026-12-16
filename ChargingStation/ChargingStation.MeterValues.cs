@@ -343,6 +343,90 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
+        #region (private) RunningToTrigger(EVSE) / TriggeredTransactionEvents(EVSE)
+
+        /// <summary>
+        /// The transactions under way a TriggerMessage(TransactionEvent) of
+        /// OCPP 2.1 is about: the one at the EVSE asked for, or every one.
+        /// </summary>
+        private StationTransaction[] RunningToTrigger(OCPPv2_1.EVSE? EVSE)
+        {
+            lock (transactionsLock)
+            {
+                return [.. Transactions.Running.Where(transaction => EVSE is null || transaction.EVSE == EVSE.Id.Value)];
+            }
+        }
+
+        /// <summary>
+        /// A TriggerMessage(TransactionEvent) was answered: a TransactionEvent
+        /// Updated with the trigger reason Trigger for each transaction it is
+        /// about, to its owner, with what the meter of its EVSE said last -
+        /// and the owner's answer to it, a limit it raised say, taken as that
+        /// to any other.
+        /// </summary>
+        private void TriggeredTransactionEvents(OCPPv2_1.EVSE? EVSE)
+        {
+
+            try
+            {
+
+                lock (transactionsLock)
+                {
+
+                    foreach (var transaction in RunningToTrigger(EVSE))
+                    {
+
+                        if (OwnerOf(transaction) is not (String peer, ConnectionEntry connection) ||
+                            connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                            continue;
+
+                        // After its start, which the owner may not have been told of yet.
+                        QueueStart(transaction.Id, peer, connection);
+
+                        if (Transactions.Of(transaction.Id) is not StationTransaction counted)
+                            continue;
+
+                        var reading  = MeterOf(transaction.EVSE)?.Reading;
+                        var sampled  = reading is not null
+                                           ? SampledOf(reading, MeterValuesMeasurands.Count > 0 ? MeterValuesMeasurands : [ "Energy.Active.Import.Register" ])
+                                           : new JArray();
+
+                        // Read because it was asked for.
+                        foreach (var sample in sampled.OfType<JObject>())
+                            sample["context"] = "Trigger";
+
+                        var payload  = new JObject(
+                                           new JProperty("transaction",  counted.Id),
+                                           new JProperty("peer",         peer),
+                                           new JProperty("eventType",    "Updated"),
+                                           new JProperty("trigger",      OCPPv2_1.TriggerReason.Trigger.ToString()),
+                                           new JProperty("timestamp",    StationTransaction.Moment(reading?.At ?? TimeProvider.GetUtcNow())),
+                                           new JProperty("evse",         counted.EVSE),
+                                           new JProperty("connector",    counted.Connector),
+                                           new JProperty("sampled",      sampled)
+                                       );
+
+                        var peerOf          = counted.PeerOf(peer);
+                        payload["seqNo"]    = peerOf.NextSeqNo;
+                        Transactions.Change(counted.Id, current => current.WithPeer(peer, peerOf with { NextSeqNo = peerOf.NextSeqNo + 1 }), TimeProvider.GetUtcNow());
+                        _ = cs02.QueueAsync(TransactionEventKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+
+                        Log.Info($"Transaction {counted.Id}: a TransactionEvent was asked for by a TriggerMessage, and is sent.", "ocpp", "transactions");
+
+                    }
+
+                }
+
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"A TransactionEvent asked for by a TriggerMessage could not be sent: {e.Message}", "ocpp", "transactions");
+            }
+
+        }
+
+        #endregion
+
         #region (private) QueueSample(TransactionId, Peer, Connection, At, Sampled)
 
         /// <summary>
@@ -430,13 +514,13 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private static) SampledValues21(Payload, Timestamp) / SampledValues16(Payload, Timestamp)
+        #region (private) SampledValues21(Payload, Timestamp) / SampledValues16(Payload, Timestamp)
 
         /// <summary>
         /// The sample of a queued TransactionEvent Updated, as OCPP 2.1 says it.
         /// </summary>
-        private static OCPPv2_1.MeterValue[] SampledValues21(JObject         Payload,
-                                                             DateTimeOffset  Timestamp)
+        private OCPPv2_1.MeterValue[] SampledValues21(JObject         Payload,
+                                                      DateTimeOffset  Timestamp)
 
             => [
                    new OCPPv2_1.MeterValue(
@@ -447,15 +531,20 @@ namespace cloud.charging.open.ChargingStation
                                                 OCPPv2_1.Measurand.TryParse(sample.Value<String>("measurand") ?? "", out _)).
                                Select(sample => new OCPPv2_1.SampledValue(
                                                     sample["value"]!.AsDecimal(),
-                                                    Context:        OCPPv2_1.ReadingContext.TryParse(sample.Value<String>("context") ?? "") ?? OCPPv2_1.ReadingContext.SamplePeriodic,
-                                                    Measurand:      OCPPv2_1.Measurand.Parse(sample.Value<String>("measurand")!),
-                                                    UnitOfMeasure:  sample.Value<String>("unit") switch {
-                                                                        "Wh"  => OCPPv2_1.UnitsOfMeasure.Wh(),
-                                                                        "W"   => OCPPv2_1.UnitsOfMeasure.Watts(),
-                                                                        "A"   => OCPPv2_1.UnitsOfMeasure.Amperes(),
-                                                                        "V"   => OCPPv2_1.UnitsOfMeasure.Voltage(),
-                                                                        _     => null
-                                                                    }
+                                                    Context:           OCPPv2_1.ReadingContext.TryParse(sample.Value<String>("context") ?? "") ?? OCPPv2_1.ReadingContext.SamplePeriodic,
+                                                    Measurand:         OCPPv2_1.Measurand.Parse(sample.Value<String>("measurand")!),
+                                                    // A reading the meter signed on its own: the one a
+                                                    // session began at, signed when it began.
+                                                    SignedMeterValue:  sample.Value<String>("ocmf") is String document
+                                                                           ? new OCPPv2_1.SignedMeterValue(Base64Of(document), "OCMF", PublicKey: KeyToSend(sample.Value<String>("publicKey")))
+                                                                           : null,
+                                                    UnitOfMeasure:     sample.Value<String>("unit") switch {
+                                                                           "Wh"  => OCPPv2_1.UnitsOfMeasure.Wh(),
+                                                                           "W"   => OCPPv2_1.UnitsOfMeasure.Watts(),
+                                                                           "A"   => OCPPv2_1.UnitsOfMeasure.Amperes(),
+                                                                           "V"   => OCPPv2_1.UnitsOfMeasure.Voltage(),
+                                                                           _     => null
+                                                                       }
                                                 ))]
                    )
                ];
@@ -463,8 +552,8 @@ namespace cloud.charging.open.ChargingStation
         /// <summary>
         /// The sample of a queued MeterValues, as OCPP 1.6 says it.
         /// </summary>
-        private static OCPPv1_6.MeterValue[] SampledValues16(JObject         Payload,
-                                                             DateTimeOffset  Timestamp)
+        private OCPPv1_6.MeterValue[] SampledValues16(JObject         Payload,
+                                                      DateTimeOffset  Timestamp)
 
             => [
                    new OCPPv1_6.MeterValue(
@@ -474,8 +563,17 @@ namespace cloud.charging.open.ChargingStation
                                Where (sample => sample["value"]?.Type is JTokenType.Integer or JTokenType.Float &&
                                                 MeterValuesConfiguration.SupportedMeasurands.Contains(sample.Value<String>("measurand") ?? "")).
                                Select(sample => new OCPPv1_6.SampledValue(
-                                                    sample["value"]!.AsDecimal().ToString(CultureInfo.InvariantCulture),
-                                                    Context:    sample.Value<String>("context") == "Other" ? OCPPv1_6.ReadingContexts.Other : OCPPv1_6.ReadingContexts.SamplePeriodic,
+                                                    // A reading the meter signed on its own, as the OCA
+                                                    // paper "Signed Meter Values in OCPP" has it.
+                                                    sample.Value<String>("ocmf") is String document
+                                                        ? SignedValue16(document, sample.Value<String>("publicKey"))
+                                                        : sample["value"]!.AsDecimal().ToString(CultureInfo.InvariantCulture),
+                                                    Context:    sample.Value<String>("context") switch {
+                                                                    "Other"              => OCPPv1_6.ReadingContexts.Other,
+                                                                    "Transaction.Begin"  => OCPPv1_6.ReadingContexts.TransactionBegin,
+                                                                    _                    => OCPPv1_6.ReadingContexts.SamplePeriodic
+                                                                },
+                                                    Format:     sample["ocmf"]?.Type == JTokenType.String ? OCPPv1_6.ValueFormats.SignedData : null,
                                                     Measurand:  OCPPv1_6.MeasurandExtensions.Parse(sample.Value<String>("measurand")!),
                                                     Unit:       sample.Value<String>("unit") switch {
                                                                     "Wh"  => OCPPv1_6.UnitsOfMeasure.Wh,

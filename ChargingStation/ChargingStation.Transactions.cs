@@ -1014,6 +1014,19 @@ namespace cloud.charging.open.ChargingStation
                 CompareTokenStatus(id);
             }
 
+            // A limit in the answer of the owner: kept to from now on, as
+            // OCPP 2.1 lets the CSMS raise it while the transaction runs. The
+            // answers to the copies are not acted on.
+            if ((started || updated)                                         &&
+                response.TransactionLimits is OCPPv2_1.TransactionLimits limits &&
+                Transactions.Of(id) is StationTransaction { Owner: String owner } &&
+                owner == peer                                                &&
+                Transactions.RunningAt(evse)?.Id == id                         &&
+                sessions.TryGetValue(evse, out var running))
+            {
+                LimitsOfTheCSMS(evse, running, limits);
+            }
+
             if (!started && !updated)
                 EndTold(id, peer);
 

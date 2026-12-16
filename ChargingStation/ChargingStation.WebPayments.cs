@@ -484,15 +484,17 @@ namespace cloud.charging.open.ChargingStation
                 return false;
             }
 
-            var method = paid ? AuthorizationMethod.AdHoc : AuthorizationMethod.Remote;
+            var method  = paid ? AuthorizationMethod.AdHoc : AuthorizationMethod.Remote;
 
-            if (!sessions.TryAdd(evseId, new ChargingSession(
-                                             evseId,
-                                             method,
-                                             IdToken.Value,
-                                             null,
-                                             now
-                                         )))
+            var session = new ChargingSession(
+                              evseId,
+                              method,
+                              IdToken.Value,
+                              null,
+                              now
+                          );
+
+            if (!sessions.TryAdd(evseId, session))
             {
                 Why = $"EVSE {evseId} is already charging.";
                 return false;
@@ -505,12 +507,10 @@ namespace cloud.charging.open.ChargingStation
 
             TransactionId = Transactions.RunningAt(evseId)?.Id;
 
+            // The energy and the time are kept to; a cost is not counted
+            // here, this station has no tariff.
             if (Limits is not null)
-                Log.Info(
-                    $"EVSE {evseId}: the CSMS limits the session to {Limits.ToJSON().ToString(Newtonsoft.Json.Formatting.None)}; " +
-                    "a cost is not counted here, this station has no tariff.",
-                    "ocpp", "transactions"
-                );
+                LimitsOfTheCSMS(evseId, session, Limits);
 
             Log.Notice(
                 paid

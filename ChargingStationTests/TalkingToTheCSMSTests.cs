@@ -122,6 +122,13 @@ namespace cloud.charging.open.ChargingStation.Tests
             private String? afterTheStartIsAnswered;
 
             /// <summary>
+            /// The transactionLimit its answers to TransactionEvents give, as
+            /// OCPP 2.1 lets a CSMS raise the limit of a transaction there;
+            /// none where null.
+            /// </summary>
+            public JObject?         TransactionLimit   { get; set; }
+
+            /// <summary>
             /// A CSMS listening on the given port, or on a free one.
             /// </summary>
             /// <param name="Port">A port nothing listens on yet, for a CSMS that comes after the station connected to it.</param>
@@ -212,9 +219,14 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                       new JProperty("idTagInfo",     new JObject(new JProperty("status", CardStatus)))
                                                   ),
 
-                           "TransactionEvent"  => new JObject(
-                                                      new JProperty("idTokenInfo",   new JObject(new JProperty("status", CardStatus)))
-                                                  ),
+                           "TransactionEvent"  => TransactionLimit is JObject limit
+                                                      ? new JObject(
+                                                            new JProperty("idTokenInfo",       new JObject(new JProperty("status", CardStatus))),
+                                                            new JProperty("transactionLimit",  limit.DeepClone())
+                                                        )
+                                                      : new JObject(
+                                                            new JProperty("idTokenInfo",       new JObject(new JProperty("status", CardStatus)))
+                                                        ),
 
                            // Both versions take a signing request alike.
                            "SignCertificate"   => new JObject(

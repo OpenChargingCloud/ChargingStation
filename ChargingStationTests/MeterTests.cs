@@ -1098,6 +1098,101 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         }
 
+        /// <summary>
+        /// A meter that signs the reading a session begins at on its own: the
+        /// station tells it after the start - OCPP 2.1 as a TransactionEvent
+        /// Updated with the trigger reason SignedDataReceived, OCPP 1.6 as
+        /// MeterValues -, the signed value in the context Transaction.Begin,
+        /// the value after the OCA paper; the end is still the session's one
+        /// document.
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task TheReadingASessionBeganAt_SignedOnItsOwn_IsToldAfterTheStart(String Version)
+        {
+
+            var signer = new SigningMeter { SignsTheBegin = true };
+
+            await using var meter  = await MeterOnTheBench.Serving(pki, signer);
+            await using var csms   = new CSMS();
+
+            await SignedBy(meter);
+
+            Assert.That(Station.Connections.TryAddConnection(I18NString.Create($"A CSMS of OCPP {Version}"), URL.Parse($"ws://127.0.0.1:{csms.Port}/cs001"), "CSMS", true, null, null,
+                                                             out var connection, out var error, OCPPVersion: Version),
+                        Is.True, error);
+
+            _ = Station.SendBootNotifications();
+
+            await Until(() => Station.RegistrationJSON()[Version]?["state"]?.Value<String>() == "Accepted",
+                        () => $"the station did not register: {Station.OutboundConnections.GetValueOrDefault(connection!)}, {Station.RegistrationJSON().ToString(Newtonsoft.Json.Formatting.None)}");
+
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => Latest()?.BeginDocument is not null, "the station did not keep the signed begin: " + Latest()?.ToJSON());
+
+            var begin = Latest()!.BeginDocument!;
+
+            Assert.Multiple(() => {
+                Assert.That(begin,                Is.EqualTo(signer.BeginDocument));
+                Assert.That(begin,                Does.Contain("\"TX\":\"B\"").And.Not.Contain("\"TX\":\"E\""));
+                Assert.That(Latest()!.StartValue, Is.EqualTo(100.0m));
+            });
+
+            JObject? sampled;
+
+            if (Version == "2.1")
+            {
+
+                await Until(() => csms.Requests("TransactionEvent").Length >= 2,
+                            () => "the CSMS was not told the signed begin: " + String.Join(", ", csms.Requests("TransactionEvent").Select(request => request.ToString(Newtonsoft.Json.Formatting.None))));
+
+                var updated = (JObject) csms.Requests("TransactionEvent")[1][3];
+                sampled     = updated["meterValue"]?[0]?["sampledValue"]?[0] as JObject;
+
+                Assert.Multiple(() => {
+                    Assert.That(updated.Value<String>("eventType"),                                 Is.EqualTo("Updated"));
+                    Assert.That(updated.Value<String>("triggerReason"),                             Is.EqualTo("SignedDataReceived"));
+                    Assert.That(updated.Value<Int32>("seqNo"),                                      Is.EqualTo(1));
+                    Assert.That(sampled?.Value<Decimal>("value"),                                   Is.EqualTo(100000m));
+                    Assert.That(sampled?["context"]?.Value<String>(),                               Is.EqualTo("Transaction.Begin"));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sampled?["signedMeterValue"]?.Value<String>("signedMeterData") ?? "")),
+                                                                                                    Is.EqualTo(begin));
+                    Assert.That(sampled?["signedMeterValue"]?.Value<String>("encodingMethod"),      Is.EqualTo("OCMF"));
+                });
+
+            }
+            else
+            {
+
+                await Until(() => csms.Requests("MeterValues").Length >= 1,
+                            () => "the CSMS was not told the signed begin: " + String.Join(", ", csms.Requests("MeterValues").Select(request => request.ToString(Newtonsoft.Json.Formatting.None))));
+
+                var values  = (JObject) csms.Requests("MeterValues")[0][3];
+                sampled     = values["meterValue"]?[0]?["sampledValue"]?[0] as JObject;
+
+                var signed  = JObject.Parse(sampled?.Value<String>("value") ?? "{}");
+
+                Assert.Multiple(() => {
+                    Assert.That(values.Value<Int64>("transactionId"),   Is.EqualTo(4711));
+                    Assert.That(sampled?.Value<String>("format"),       Is.EqualTo("SignedData"));
+                    Assert.That(sampled?.Value<String>("context"),      Is.EqualTo("Transaction.Begin"));
+                    Assert.That(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(signed.Value<String>("signedMeterData") ?? "")),
+                                                                        Is.EqualTo(begin));
+                });
+
+            }
+
+            // The end: the session's one document, with the begin in it again.
+            Assert.That(Station.TryPresentToken("reader", 1, CardOfKnown, out _, out error), Is.True, error);
+
+            await Until(() => Latest()?.State == SignedSessionState.Signed, "the session was not signed: " + Latest()?.ToJSON());
+
+            Assert.That(Latest()!.Document, Does.Contain("\"TX\":\"B\"").And.Contain("\"TX\":\"E\""));
+            Assert.That(Latest()!.BeginDocument, Is.EqualTo(begin), "the signed begin was lost at the end");
+
+        }
+
         [Test]
         public async Task TheSignedSessionsAreReadByWhoMayReadTheMeters()
         {

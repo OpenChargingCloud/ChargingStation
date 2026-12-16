@@ -25,6 +25,9 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
 
+using cloud.charging.open.protocols.WWCP.NetworkingNode;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
+
 using cloud.charging.open.chargy.Formats.OCMF;
 
 using cloud.charging.open.ChargingStation.Configuration;
@@ -272,9 +275,53 @@ namespace cloud.charging.open.ChargingStation
 
             if (answer.Done)
             {
-                Keep(Signed with { State = SignedSessionState.Running });
+
+                var running = Signed with { State = SignedSessionState.Running };
+
+                // The reading it began at, signed on its own, where the meter
+                // signs one: kept, and told the back ends of the transaction.
+                if (answer.Document is String begin)
+                {
+
+                    var (verification, payload) = Verify(begin, answer.PublicKey);
+
+                    var readings = payload?["RD"] as JArray;
+                    var first    = readings?.FirstOrDefault(reading => reading["TX"]?.Value<String>() == "B");
+
+                    if (verification == nameof(VerificationResult.ValidSignature) &&
+                        readings?.Count == 1 && ReadingOf(first) is Decimal startValue)
+                    {
+
+                        running = running with {
+                                      BeginDocument  = begin,
+                                      PublicKey      = answer.PublicKey,
+                                      StartValue     = startValue
+                                  };
+
+                        Keep(running);
+
+                        TellTheSignedBegin(running, MomentOf(first) ?? running.StartedAt);
+
+                    }
+
+                    else
+                    {
+                        Keep(running);
+                        Log.Warning($"{Meter.About}: the meter signed the reading the session '{Signed.Id}' began at, and it is not told: " +
+                                    (verification != nameof(VerificationResult.ValidSignature)
+                                         ? $"ChargyCore says of the document: {verification}."
+                                         : "it is no document of that one reading."),
+                                    "meter", "sessions");
+                    }
+
+                }
+
+                else
+                    Keep(running);
+
                 await PlanTariffChange(Meter, Signed.Id, TimeProvider.GetUtcNow());
                 return;
+
             }
 
             ForgetTariffChanges(Signed.Id);
@@ -298,6 +345,97 @@ namespace cloud.charging.open.ChargingStation
                    (MeterSessionModel.ChargePointId,       MeterSessionModel.ChargePointIdLength,       Signed.EVSEId),
                    (MeterSessionModel.TariffText,          MeterSessionModel.TariffTextLength,          Signed.TariffText)
                ];
+
+        #endregion
+
+        #region (private) TellTheSignedBegin(Signed, At)
+
+        /// <summary>
+        /// Tell the back ends of the running transaction of a signed session the
+        /// reading it began at, signed on its own: a TransactionEvent Updated
+        /// with the trigger reason SignedDataReceived in OCPP 2.1, a MeterValues
+        /// in OCPP 1.6 - each with the signed value in the context
+        /// Transaction.Begin. The transaction's start went out before the meter
+        /// was asked, so it comes after it: for whoever relies on where the
+        /// charge began while it runs, as a payment by the step does.
+        /// </summary>
+        private void TellTheSignedBegin(SignedSession   Signed,
+                                        DateTimeOffset  At)
+        {
+
+            try
+            {
+
+                lock (transactionsLock)
+                {
+
+                    if (Transactions.Running.FirstOrDefault(transaction => transaction.SignedSession == Signed.Id) is not StationTransaction transaction)
+                        return;
+
+                    var told = new List<(String Peer, ConnectionEntry Connection)>();
+
+                    if (OwnerOf(transaction) is (String owner, ConnectionEntry ownerConnection))
+                        told.Add((owner, ownerConnection));
+
+                    foreach (var copy in transaction.Copies.ToArray())
+                        if (CopyConnectionOf(transaction.Id, copy) is ConnectionEntry copyConnection)
+                            told.Add((copy, copyConnection));
+
+                    foreach (var (peer, connection) in told)
+                    {
+
+                        // After its start, which this back end may not have been told of yet.
+                        QueueStart(transaction.Id, peer, connection);
+
+                        if (Transactions.Of(transaction.Id) is not StationTransaction counted)
+                            return;
+
+                        var payload = new JObject(
+                                          new JProperty("transaction",  counted.Id),
+                                          new JProperty("peer",         peer),
+                                          new JProperty("eventType",    "Updated"),
+                                          new JProperty("trigger",      OCPPv2_1.TriggerReason.SignedDataReceived.ToString()),
+                                          new JProperty("timestamp",    StationTransaction.Moment(At)),
+                                          new JProperty("evse",         counted.EVSE),
+                                          new JProperty("connector",    counted.Connector),
+                                          new JProperty("sampled",      new JArray(
+                                                                            new JObject(
+                                                                                new JProperty("measurand",  "Energy.Active.Import.Register"),
+                                                                                new JProperty("value",      Signed.StartValue!.Value * 1000m),
+                                                                                new JProperty("unit",       "Wh"),
+                                                                                new JProperty("context",    "Transaction.Begin"),
+                                                                                new JProperty("ocmf",       Signed.BeginDocument),
+                                                                                new JProperty("publicKey",  Signed.PublicKey)
+                                                                            )
+                                                                        ))
+                                      );
+
+                        if (connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                            _ = cs01.QueueAsync(MeterValuesKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+
+                        else
+                        {
+                            var peerOf          = counted.PeerOf(peer);
+                            payload["seqNo"]    = peerOf.NextSeqNo;
+                            Transactions.Change(counted.Id, current => current.WithPeer(peer, peerOf with { NextSeqNo = peerOf.NextSeqNo + 1 }), TimeProvider.GetUtcNow());
+                            _ = cs02.QueueAsync(TransactionEventKind, payload, QueuedMessageClass.Transaction, DestinationOf(connection));
+                        }
+
+                    }
+
+                    Log.Info($"EVSE {Signed.EVSE}: the meter signed the reading the session '{Signed.Id}' began at, {Signed.StartValue} kWh; " +
+                             $"told {(told.Count == 1 ? "the back end" : $"{told.Count} back ends")} of the transaction.",
+                             "meter", "sessions");
+
+                }
+
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The signed reading the session '{Signed.Id}' began at could not be told: {e.Message}", "ocpp", "transactions");
+            }
+
+        }
 
         #endregion
 

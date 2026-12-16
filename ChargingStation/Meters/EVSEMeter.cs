@@ -40,8 +40,8 @@ namespace cloud.charging.open.ChargingStation.Meters
     /// <param name="Reason">The meter's own code for why not, or 0: 1 a session runs already, 2 none runs, 3 another runs.</param>
     /// <param name="State">The state of the model afterwards: 0 none, 1 running, 2 stopped.</param>
     /// <param name="SessionId">Whose session the model is about afterwards.</param>
-    /// <param name="PublicKey">The key the stopped session is signed with, as hex.</param>
-    /// <param name="Document">The OCMF document of the stopped session.</param>
+    /// <param name="PublicKey">The key the session is signed with, as hex: after a stop, and after a start where the meter signs the reading it began at.</param>
+    /// <param name="Document">The OCMF document of the stopped session; after a start, the one of the reading it began at, where the meter signs one.</param>
     public sealed record SessionCommandAnswer(Boolean  Done,
                                               String?  Error,
                                               UInt16   Reason,
@@ -192,7 +192,11 @@ namespace cloud.charging.open.ChargingStation.Meters
                        String? publicKey = null;
                        String? document  = null;
 
-                       if (status[0] == MeterSessionModel.StateStopped)
+                       // Once stopped, the session's document; once begun, the
+                       // document of the reading it began at, signed on its
+                       // own - none at a meter of before those.
+                       if (status[0] == MeterSessionModel.StateStopped ||
+                           (Command == MeterSessionModel.Start && status[0] == MeterSessionModel.StateRunning))
                        {
                            publicKey = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.PublicKeyLength), (UInt16) (at + MeterSessionModel.PublicKey));
                            document  = await TextBehindItsLength(read, (UInt16) (at + MeterSessionModel.DocumentLength),  (UInt16) (at + MeterSessionModel.Document));
