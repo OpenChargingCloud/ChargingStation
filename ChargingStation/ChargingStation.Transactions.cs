@@ -34,6 +34,7 @@ using cloud.charging.open.protocols.OCPP.Node;
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Meters;
 using cloud.charging.open.ChargingStation.Transactions;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 using OCPPv1_6   = cloud.charging.open.protocols.OCPPv1_6;
 using OCPPv2_1   = cloud.charging.open.protocols.OCPPv2_1;

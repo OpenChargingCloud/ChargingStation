@@ -43,6 +43,7 @@ using cloud.charging.open.ChargingStation.Meters;
 using cloud.charging.open.ChargingStation.RFID;
 
 using cloud.charging.open.protocols.WWCP.Node.Modbus;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

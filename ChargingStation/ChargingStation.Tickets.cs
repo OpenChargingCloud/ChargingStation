@@ -31,6 +31,7 @@ using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.ChargingStation.Tickets;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

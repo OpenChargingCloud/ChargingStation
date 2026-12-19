@@ -41,6 +41,7 @@ using cloud.charging.open.protocols.WWCP.ChargingTickets;
 
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Tickets;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 using URL           = org.GraphDefined.Vanaheimr.Hermod.HTTP.URL;
 using CSMS          = cloud.charging.open.ChargingStation.Tests.TalkingToTheCSMSTests.CSMS;

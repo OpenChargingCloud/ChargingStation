@@ -41,6 +41,8 @@ using org.GraphDefined.Vanaheimr.Illias;
 using cloud.charging.open.protocols.WWCP.ChargingTickets;
 
 using cloud.charging.open.ChargingStation.Tickets;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
+using org.GraphDefined.Vanaheimr.COSE;
 
 using MovableClock  = cloud.charging.open.ChargingStation.Tests.KioskTests.MovableClock;
 

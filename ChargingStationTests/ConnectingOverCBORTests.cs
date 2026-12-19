@@ -33,6 +33,7 @@ using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.OCPP.WebSockets;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 using OCPPCBOR = cloud.charging.open.protocols.OCPP.OCPPCBORExtensions;
 

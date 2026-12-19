@@ -26,6 +26,7 @@ using Newtonsoft.Json.Linq;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP.ChargingTickets;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

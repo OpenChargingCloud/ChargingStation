@@ -26,6 +26,7 @@ using cloud.charging.open.protocols.WWCP.ChargingTickets;
 using cloud.charging.open.ChargingStation.Kiosk;
 using cloud.charging.open.ChargingStation.Tickets;
 using cloud.charging.open.ChargingStation.Transactions;
+using org.GraphDefined.Vanaheimr.COSE;
 
 #endregion
 

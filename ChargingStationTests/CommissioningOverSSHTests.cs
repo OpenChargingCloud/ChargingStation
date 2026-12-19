@@ -38,6 +38,7 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 using cloud.charging.open.ChargingStation.Configuration;
 using cloud.charging.open.protocols.OCPP.Node.Serving;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

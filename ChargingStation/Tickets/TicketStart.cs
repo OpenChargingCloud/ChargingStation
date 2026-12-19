@@ -22,6 +22,7 @@ using System.Diagnostics.CodeAnalysis;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP.ChargingTickets;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 
