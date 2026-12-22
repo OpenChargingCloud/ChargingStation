@@ -61,7 +61,7 @@ namespace cloud.charging.open.ChargingStation.Tests
     /// </remarks>
     [TestFixture]
     [NonParallelizable]
-    public class DNSPushMoveEndToEndTests
+    public partial class DNSPushMoveEndToEndTests
     {
 
         #region Data
@@ -332,15 +332,17 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) AStation(DNSChanges)
+        #region (private) AStation(DNSChanges, OverTLS = false, NameServer = null)
 
         /// <summary>
         /// The station, connected by the name of the CSMS to one of its nodes and accepted
-        /// there, subscribed to that name at the name server over SSH; its peer follows
-        /// DNS changes as given.
+        /// there, subscribed to that name at the name server over SSH - or at the one whose
+        /// entry of "dns.servers" is given, made for the station -; its peer follows DNS
+        /// changes as given.
         /// </summary>
-        private async Task AStation(DNSChangeSettings  DNSChanges,
-                                    Boolean            OverTLS   = false)
+        private async Task AStation(DNSChangeSettings               DNSChanges,
+                                    Boolean                         OverTLS      = false,
+                                    Func<ChargingStation, String>?  NameServer   = null)
         {
 
             var at = Path.Combine(directory, "station");
@@ -351,9 +353,14 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             station = TestStations.New(at, TestStations.Offline, WithDisplay: false);
 
+            var nameServer = NameServer?.Invoke(station) ??
+                             $$"""
+                             { "address": "127.0.0.1", "port": {{nameServerPort}}, "transport": "SSH", "push": true,
+                               "ssh": { "hostKeyPins": [ "{{print}}" ] } }
+                             """;
+
             Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
-                                                              { "servers": [ { "address": "127.0.0.1", "port": {{nameServerPort}}, "transport": "SSH", "push": true,
-                                                                               "ssh": { "hostKeyPins": [ "{{print}}" ] } } ],
+                                                              { "servers": [ {{nameServer}} ],
                                                                 "queryTimeoutSeconds": 5, "maxRetries": 0 }
                                                               """), out var error),
                         Is.True, error);
