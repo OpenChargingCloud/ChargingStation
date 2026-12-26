@@ -333,6 +333,10 @@ namespace cloud.charging.open.ChargingStation.Tests
             public async Task<JArray> Ask(String Action, JObject Payload, String? Id = null)
             {
 
+                // The station is connected with the WELCOME, which this server sends before it
+                // has the connection on its books.
+                await Until(() => Messages.Connections.Any(), "The CSMS having the connection on its books");
+
                 var id          = Id ?? Guid.NewGuid().ToString();
                 var connection  = Messages.Connections.First();
 
