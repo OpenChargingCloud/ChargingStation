@@ -62,7 +62,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// A Local Controller as far as its DNS over TLS service goes: a node with a message
         /// server for stations, switched off, whose logins the service asks.
         /// </summary>
-        private sealed class LocalController : WWCPNode
+        internal sealed class LocalController : WWCPNode
         {
 
             private sealed class Overlay() : AWWCPNetworkingNode(NetworkingNode_Id.Parse("lc"))
@@ -169,7 +169,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #region (private) ALocalController(Shows) / Identity(Name, Server)
 
-        private static X509Certificate2 Identity(String Name, Boolean Server)
+        internal static X509Certificate2 Identity(String Name, Boolean Server)
         {
 
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -198,7 +198,19 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// TTL, a second.
         /// </summary>
         /// <param name="Shows">The certificate its DNS over TLS service shows.</param>
-        private async Task<(LocalController Node, IPPort Port, InMemoryDNSZone Upstream)> ALocalController(X509Certificate2 Shows)
+        private Task<(LocalController Node, IPPort Port, InMemoryDNSZone Upstream)> ALocalController(X509Certificate2 Shows)
+
+            => ALocalController(Shows, directory, disposing);
+
+        /// <summary>
+        /// The same for a test elsewhere.
+        /// </summary>
+        /// <param name="Shows">The certificate its DNS over TLS service shows.</param>
+        /// <param name="directory">The directory of the test.</param>
+        /// <param name="disposing">What the test lets go of in the end, the last first.</param>
+        internal static async Task<(LocalController Node, IPPort Port, InMemoryDNSZone Upstream)> ALocalController(X509Certificate2        Shows,
+                                                                                                                  String                  directory,
+                                                                                                                  List<IAsyncDisposable>  disposing)
         {
 
             var upstream  = new InMemoryDNSZone().Add(Soon("127.0.0.1"), Soon("127.0.0.2"));

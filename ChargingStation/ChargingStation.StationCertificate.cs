@@ -27,6 +27,7 @@ using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.PKI;
 
+using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.OCPP.Node.Connections;
@@ -62,6 +63,12 @@ namespace cloud.charging.open.ChargingStation
     /// tried, the connection goes back to the certificate it had: a certificate its CSMS does not let in
     /// must not be the end of a station that had one that worked. The identity
     /// before is kept either way, and is taken out on the Client identities page.
+    /// </para>
+    /// <para>
+    /// The name servers over TLS that are shown the old one ("certificateId" of
+    /// "dns.servers") follow by themselves, each once it answers a question asked
+    /// with the new one: until then it is shown the old one, so that a Local
+    /// Controller that does not know the new one yet goes on resolving names.
     /// </para>
     /// <para>
     /// Asked for when the CSMS says so - TriggerMessage of
@@ -513,6 +520,8 @@ namespace cloud.charging.open.ChargingStation
 
                 var now = TimeProvider.GetUtcNow();
 
+                NameServersFollowTheirIdentity(now);
+
                 foreach (var keyId in ConnectionsShowingACertificate().
                                           Select  (connection => connection.CertificateId).
                                           Distinct().
@@ -545,6 +554,50 @@ namespace cloud.charging.open.ChargingStation
             catch (Exception e)
             {
                 Log.Warning($"Whether the certificate this station shows is to be renewed could not be looked at: {e.Message}", "ocpp", "certificates");
+            }
+
+        }
+
+        #endregion
+
+
+        #region (private) NameServersFollowTheirIdentity(Now)
+
+        /// <summary>
+        /// Have name servers shown a certificate that runs out within
+        /// <see cref="RenewsDaysBefore"/> days follow to the one that replaced it on a
+        /// connection: for what was not done yet when the station stopped.
+        /// </summary>
+        /// <remarks>
+        /// The one that replaced it is one a connection shows, for the same name, of the
+        /// same issuer, that is good for longer. Anything else is another identity, and
+        /// for somebody to choose.
+        /// </remarks>
+        /// <param name="Now">What time it is.</param>
+        private void NameServersFollowTheirIdentity(DateTimeOffset Now)
+        {
+
+            foreach (var id in DNSServers.Select  (NameServerClientCertificateOf).
+                                          OfType  <String>().
+                                          Distinct(StringComparer.OrdinalIgnoreCase).
+                                          ToArray ())
+            {
+
+                if (Certificates.Get(id, CertificateKind.TLSIdentity) is not { } shown ||
+                    shown.NotAfter - Now > TimeSpan.FromDays(RenewsDaysBefore))
+                    continue;
+
+                var follows = ConnectionsShowingACertificate().
+                                  Select(connection => Certificates.Get(connection.CertificateId, CertificateKind.TLSIdentity)).
+                                  OfType<CertificateEntry>().
+                                  Where (identity => identity.Subject  == shown.Subject &&
+                                                     identity.Issuer   == shown.Issuer  &&
+                                                     identity.NotAfter >  shown.NotAfter).
+                                  MaxBy (identity => identity.NotAfter);
+
+                if (follows is not null)
+                    ShowNameServersInstead(id, follows.Id, ChangeOrigin.Renewal);
+
             }
 
         }
@@ -743,6 +796,11 @@ namespace cloud.charging.open.ChargingStation
             {
 
                 await Task.Delay(SwitchesToANewCertificateAfter);
+
+                // The name servers for themselves: each once it lets the new one in,
+                // whatever comes of the connections.
+                if (Pending.Replaces is not null)
+                    ShowNameServersInstead(Pending.Replaces, Shows, ChangeOrigin.Renewal);
 
                 var switchedAt  = TimeProvider.GetUtcNow();
                 var switched    = new List<String>();
