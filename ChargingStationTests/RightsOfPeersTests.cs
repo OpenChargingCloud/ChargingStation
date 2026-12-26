@@ -138,6 +138,12 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(started.Connections.PeerOf(secondId)?.Role, Is.EqualTo(PeerRole.Observer),
                             "the second back end is no observer");
 
+            // Its queue is let go once it accepted the station, and only then is it told how
+            // the EVSEs stand: before that, a queue this test holds would be let go again.
+            if (RoleOfTheSecond is null && RightsOfTheSecond is null)
+                Assert.That(await Within(() => second.Requests("StatusNotification").Length > 0), Is.True,
+                            "the second back end was not told how the EVSEs stand");
+
         }
 
         #endregion
