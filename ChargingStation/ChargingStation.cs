@@ -1074,6 +1074,10 @@ namespace cloud.charging.open.ChargingStation
             // ConnectConfiguredConnections.
             await ConnectConfiguredConnections();
 
+            // A certificate that runs out while a connection stands - see
+            // ChargingStation.NameServerCertificate.cs.
+            StartLookingAtCertificates();
+
         }
 
         #endregion
@@ -1115,6 +1119,8 @@ namespace cloud.charging.open.ChargingStation
             StopWatchingTheEVSEs();
 
             StopWatchingTicketLimits();
+
+            StopLookingAtCertificates();
 
             await Take("ending commissioning over SSH", () => {
                 StopCommissioning("the station is stopping");

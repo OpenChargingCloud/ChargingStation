@@ -95,14 +95,14 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// A connection is up: a key older than its maximum age is rotated, and
-        /// a station certificate due is renewed, once a back end can be told -
+        /// a certificate due is renewed, once a back end can be told -
         /// and registered as every node registers.
         /// </summary>
         protected override void ConnectionIsUp(ConnectionEntry Connection)
         {
 
             _ = OCPPConnecting.RotateIfOld();
-            _ = RenewStationCertificateIfDue();
+            _ = RenewCertificatesIfDue(Connection);
 
             base.ConnectionIsUp(Connection);
 

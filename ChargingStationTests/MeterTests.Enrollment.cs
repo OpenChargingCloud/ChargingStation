@@ -374,9 +374,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                      (name, evse) => node.GetComponentConfigs(name, evse)).Single().AttributeValue;
 
             Assert.Multiple(() => {
-                Assert.That(Read("EnrollableCertificateTypes")?.Split(','),  Is.EquivalentTo(new[] { "ChargingStationCertificate", "ModbusTLSClientCertificate", "ServerCertificate", "SSHKey", "LogUploadSSHKey", "FirmwareDownloadSSHKey", "LogUploadClientCertificate", "FirmwareDownloadClientCertificate" }));
+                Assert.That(Read("EnrollableCertificateTypes")?.Split(','),  Is.EquivalentTo(new[] { "ChargingStationCertificate", "ModbusTLSClientCertificate", "ServerCertificate", "SSHKey", "LogUploadSSHKey", "FirmwareDownloadSSHKey", "LogUploadClientCertificate", "FirmwareDownloadClientCertificate", "DNSClientCertificate" }));
                 Assert.That(Read("EnrollableKeyAlgorithms")?.Split(','),     Does.Contain("ecdsa-p256").And.Contain("ed25519"));
-                Assert.That(Read("EnrollmentExtensions")?.Split(','),        Does.Contain(CertificateEnrollment.ModbusTLS));
+                Assert.That(Read("EnrollmentExtensions")?.Split(','),        Does.Contain(CertificateEnrollment.ModbusTLS).And.Contain(CertificateEnrollment.NameServer));
                 Assert.That(Read("MaxPendingEnrollments"),                   Is.EqualTo("8"));
             });
 

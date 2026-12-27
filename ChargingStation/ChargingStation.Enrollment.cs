@@ -83,7 +83,8 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.LogUploadSSHKey,
                   CertificateEnrollment.FirmwareDownloadSSHKey,
                   CertificateEnrollment.LogUploadClientCertificate,
-                  CertificateEnrollment.FirmwareDownloadClientCertificate
+                  CertificateEnrollment.FirmwareDownloadClientCertificate,
+                  CertificateEnrollment.DNSClientCertificate
               ];
 
         /// <summary>
@@ -104,7 +105,8 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.ModbusTLS,
                   CertificateEnrollment.Server,
                   CertificateEnrollment.SSH,
-                  CertificateEnrollment.FileServer
+                  CertificateEnrollment.FileServer,
+                  CertificateEnrollment.NameServer
               ];
 
         /// <summary>
@@ -133,6 +135,7 @@ namespace cloud.charging.open.ChargingStation
                    CertificateEnrollment.SSH         => CertificateType == CertificateEnrollment.SSHKey,
                    CertificateEnrollment.FileServer  => CertificateType is CertificateEnrollment.LogUploadSSHKey            or CertificateEnrollment.FirmwareDownloadSSHKey or
                                                                            CertificateEnrollment.LogUploadClientCertificate or CertificateEnrollment.FirmwareDownloadClientCertificate,
+                   CertificateEnrollment.NameServer  => CertificateType == CertificateEnrollment.DNSClientCertificate,
                    _                                 => false
                };
 
@@ -168,6 +171,7 @@ namespace cloud.charging.open.ChargingStation
                        CertificateEnrollment.FirmwareDownloadSSHKey      => Task.FromResult(EnrollFileServerSSHKey  (Ask)),
                        CertificateEnrollment.LogUploadClientCertificate        => Task.FromResult(EnrollFileServerClientCertificate(Ask)),
                        CertificateEnrollment.FirmwareDownloadClientCertificate => Task.FromResult(EnrollFileServerClientCertificate(Ask)),
+                       CertificateEnrollment.DNSClientCertificate        => Task.FromResult(EnrollNameServerCertificate(Ask)),
                        _                                                 => Refused(CertificateEnrollment.UnknownCertificateType,
                                                                                     $"This station enrolls no {Ask.CertificateType}.")
                    };
@@ -1013,9 +1017,9 @@ namespace cloud.charging.open.ChargingStation
 
             var forFileTransfers = Pending.CertificateType is CertificateEnrollment.LogUploadClientCertificate or CertificateEnrollment.FirmwareDownloadClientCertificate;
 
-            if (forFileTransfers &&
-                leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().FirstOrDefault() is X509EnhancedKeyUsageExtension usages &&
-                !usages.EnhancedKeyUsages.Cast<System.Security.Cryptography.Oid>().Any(oid => oid.Value == "1.3.6.1.5.5.7.3.2"))
+            var forNameServers   = Pending.CertificateType == CertificateEnrollment.DNSClientCertificate;
+
+            if ((forFileTransfers || forNameServers) && IsNoTLSClients(leaf))
             {
                 return (false, CertificateEnrollment.MissingExtension,
                         $"The certificate does not say it is a TLS client's (clientAuth), and a {Pending.CertificateType} was asked for.");
@@ -1082,6 +1086,9 @@ namespace cloud.charging.open.ChargingStation
                                 "ocpp", "certificates", "filetransfer", "security");
 
             }
+
+            if (forNameServers)
+                NameServersTake(Pending, identity);
 
             if (Pending.CertificateType == CertificateEnrollment.ModbusTLSClientCertificate)
             {

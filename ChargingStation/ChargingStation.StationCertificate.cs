@@ -73,8 +73,10 @@ namespace cloud.charging.open.ChargingStation
     /// <para>
     /// Asked for when the CSMS says so - TriggerMessage of
     /// SignChargingStationCertificate - and by the station itself, once per
-    /// day at most, when it connects and the certificate it shows runs out
-    /// within <see cref="RenewsDaysBefore"/> days.
+    /// day at most, where the certificate it shows runs out within
+    /// <see cref="RenewsDaysBefore"/> days: looked at when it connects, and from
+    /// time to time while its connections stand. One that only name servers are
+    /// shown is asked for likewise - see ChargingStation.NameServerCertificate.cs.
     /// </para>
     /// <para>
     /// OCPP 2.1 only: the OCPP 1.6 node takes the roots, and asks for no
@@ -433,6 +435,10 @@ namespace cloud.charging.open.ChargingStation
                                "Copy it for whoever issues certificates, or send it once a connection stands.");
             }
 
+            // A key for the name servers alone - see ChargingStation.NameServerCertificate.cs.
+            if (IsForNameServers(entry.Label))
+                return await SendNameServerRequest(entry, ReplacedAtNameServers(entry.Label), Why, ByHand: true);
+
             // What it is to replace, where there is a connection it could be
             // shown on: without one it is brought, kept, and chosen by hand.
             var candidates   = ConnectionsShowingACertificate();
@@ -528,8 +534,12 @@ namespace cloud.charging.open.ChargingStation
                                           ToArray ())
                 {
 
+                    // Waited for as long as an enrolled one, and then asked for
+                    // again: a CertificateSigned that got lost is not waited for
+                    // until the certificate it was to replace ran out.
                     if (keyId is null                                                                              ||
-                        pendingStationCertificates.Values.Any(pending => pending.Replaces == keyId)                 ||
+                        pendingStationCertificates.Values.Any(pending => pending.Replaces == keyId &&
+                                                                         now - pending.AskedAt < protocols.OCPP.CertificateEnrollment.PendingFor) ||
                         Certificates.Get(keyId, CertificateKind.TLSIdentity) is not { } showing                     ||
                         showing.NotAfter - now > TimeSpan.FromDays(RenewsDaysBefore)                                 ||
                         (renewalAskedAt.TryGetValue(keyId, out var askedAt) && now - askedAt < RenewsAtMostEvery))
@@ -565,29 +575,27 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Have name servers shown a certificate that runs out within
-        /// <see cref="RenewsDaysBefore"/> days follow to the one that replaced it on a
-        /// connection: for what was not done yet when the station stopped.
+        /// <see cref="RenewsDaysBefore"/> days follow to the one that replaced it, for them
+        /// or on a connection: for what was not done yet when the station stopped.
         /// </summary>
         /// <remarks>
-        /// The one that replaced it is one a connection shows, for the same name, of the
-        /// same issuer, that is good for longer. Anything else is another identity, and
-        /// for somebody to choose.
+        /// The one that replaced it is one made to replace it at the name servers, or one a
+        /// connection shows, for the same name, of the same issuer, that is good for longer.
+        /// Anything else is another identity, and for somebody to choose.
         /// </remarks>
         /// <param name="Now">What time it is.</param>
         private void NameServersFollowTheirIdentity(DateTimeOffset Now)
         {
 
-            foreach (var id in DNSServers.Select  (NameServerClientCertificateOf).
-                                          OfType  <String>().
-                                          Distinct(StringComparer.OrdinalIgnoreCase).
-                                          ToArray ())
+            foreach (var id in IdentitiesNameServersAreShown().ToArray())
             {
 
                 if (Certificates.Get(id, CertificateKind.TLSIdentity) is not { } shown ||
                     shown.NotAfter - Now > TimeSpan.FromDays(RenewsDaysBefore))
                     continue;
 
-                var follows = ConnectionsShowingACertificate().
+                var follows = FollowsAtNameServers(shown, Now) ??
+                              ConnectionsShowingACertificate().
                                   Select(connection => Certificates.Get(connection.CertificateId, CertificateKind.TLSIdentity)).
                                   OfType<CertificateEntry>().
                                   Where (identity => identity.Subject  == shown.Subject &&
@@ -693,6 +701,12 @@ namespace cloud.charging.open.ChargingStation
             {
                 return Task.FromResult<OCPPv2_1.CS.CertificateSignedResponse?>(EnrolledCertificateSigned(Request, enrollment));
             }
+
+            // The certificate of a key for the name servers alone, which this station
+            // asked with by itself - see ChargingStation.NameServerCertificate.cs.
+            if (Request.CertificateType == OCPPv2_1.CertificateSigningUse.DNSClientCertificate ||
+                IsOfAKeyForNameServers(Request.CertificateChain.Select(certificate => certificate.Parsed)))
+                return Task.FromResult<OCPPv2_1.CS.CertificateSignedResponse?>(NameServerCertificateSigned(Request));
 
             if (Request.CertificateType is OCPPv2_1.CertificateSigningUse type &&
                 type != OCPPv2_1.CertificateSigningUse.ChargingStationCertificate)

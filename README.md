@@ -1457,10 +1457,18 @@ the station asks its CSMS for the next one, and the CSMS brings it:
 | | |
 |---|---|
 | `TriggerMessage` of `SignChargingStationCertificate` | the station makes a new key - with the subject and the kind of the one it replaces - and sends its signing request in `SignCertificate`. The key never leaves the station. |
-| by itself | where the certificate a `wss://` connection shows runs out within 30 days, the station asks when it connects - once a day at most |
+| by itself | where the certificate a `wss://` connection shows runs out within 30 days, the station asks when it connects, and while its connections stand - once a day at most |
 | `CertificateSigned` | the certificate is taken where it answers a signing request made here, and rejected otherwise (`InvalidCertificate`, with a security event). It is answered first; two seconds later every connection that showed the old certificate is connected again with the new one. |
 | a new certificate its CSMS does not let in | after 60 seconds without a connection the station goes back to the certificate it had. Both identities are kept; the old one is taken out on `/configuration/client-identities`. |
 | `InstallCertificate` of `CSMSRootCertificate` | a TLS root of the certificate store kept for `ocpp` - on the certificates page, and vouching for the server of a `wss://` connection from the next handshake on. `GetInstalledCertificateIds` lists it, `DeleteCertificate` takes it out again; a root kept for every use is deleted on the page and not for the back ends alone. OCPP 1.6 installs the same as `CentralSystemRootCertificate`. |
+
+The name servers over TLS that are shown the same certificate (`certificateId` of
+`dns.servers`) follow to the new one, each once it lets it in. One that only name
+servers are shown is asked for in the same way, as a `DNSClientCertificate`, and is
+shown to them alone; a CSMS that does not know this type refuses it, and they go on
+being shown the one before. `EnrollCertificate` of that type gives a name server its
+first certificate, or a new one at any time: its extension `name-server` names the
+`servers` by their ids. The code is in `ChargingStation.NameServerCertificate.cs`.
 
 A certificate that came from a CA below the operator's root travels with the
 certificates of the CAs between: brought with them - as a CA hands a chain back,
