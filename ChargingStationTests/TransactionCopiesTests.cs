@@ -413,7 +413,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region ACopyWhoseStartIsRefused_HasTheRestDropped(OwnerVersion, SecondVersion)
+        #region ACopyWhoseStartIsRefused_HasTheRestDropped(OwnerVersion, SecondVersion, ErrorCode)
 
         /// <summary>
         /// A back end told copies that refuses the start of a transaction is
@@ -421,14 +421,22 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// transaction is let go of once its owner took the end, and the next
         /// one is offered again.
         /// </summary>
-        [TestCase("2.1", "1.6")]
-        [TestCase("2.1", "2.1")]
-        public async Task ACopyWhoseStartIsRefused_HasTheRestDropped(String OwnerVersion, String SecondVersion)
+        /// <remarks>
+        /// OCPP 1.6 and OCPP 2.1 spell two of the error codes differently: a
+        /// back end may refuse with either.
+        /// </remarks>
+        [TestCase("2.1", "1.6", "NotImplemented")]
+        [TestCase("2.1", "1.6", "FormationViolation")]
+        [TestCase("2.1", "1.6", "OccurenceConstraintViolation")]
+        [TestCase("2.1", "2.1", "NotImplemented")]
+        [TestCase("2.1", "2.1", "FormatViolation")]
+        [TestCase("2.1", "2.1", "OccurrenceConstraintViolation")]
+        public async Task ACopyWhoseStartIsRefused_HasTheRestDropped(String OwnerVersion, String SecondVersion, String ErrorCode)
         {
 
             var startOfACopy = SecondVersion == "2.1" ? "TransactionEvent" : "StartTransaction";
 
-            second!.RefuseAlways(startOfACopy, "NotImplemented");
+            second!.RefuseAlways(startOfACopy, ErrorCode);
 
             await ConnectedToBoth(OwnerVersion, SecondVersion);
 

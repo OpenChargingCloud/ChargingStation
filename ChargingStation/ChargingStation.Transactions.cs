@@ -1297,6 +1297,9 @@ namespace cloud.charging.open.ChargingStation
         /// not be asked it, or could not read it. A back end not reached, one
         /// that did not answer in time, and an InternalError - a back end in
         /// trouble, or a line that broke while sending - are asked again.
+        /// OCPP 1.6 says FormationViolation and OccurenceConstraintViolation
+        /// where OCPP 2.1 says FormatViolation and OccurrenceConstraintViolation:
+        /// both are a refusal.
         /// </remarks>
         private Boolean RefusedByACopy(String      TransactionId,
                                        String      Peer,
@@ -1306,14 +1309,16 @@ namespace cloud.charging.open.ChargingStation
             if (Transactions.Of(TransactionId) is not StationTransaction transaction || transaction.Owner == Peer)
                 return false;
 
-            if (!(Code == ResultCode.NotImplemented               ||
-                  Code == ResultCode.NotSupported                 ||
-                  Code == ResultCode.ProtocolError                ||
-                  Code == ResultCode.SecurityError                ||
-                  Code == ResultCode.FormationViolation           ||
-                  Code == ResultCode.PropertyConstraintViolation  ||
-                  Code == ResultCode.OccurenceConstraintViolation ||
-                  Code == ResultCode.TypeConstraintViolation      ||
+            if (!(Code == ResultCode.NotImplemented                ||
+                  Code == ResultCode.NotSupported                  ||
+                  Code == ResultCode.ProtocolError                 ||
+                  Code == ResultCode.SecurityError                 ||
+                  Code == ResultCode.FormationViolation            ||
+                  Code == ResultCode.FormatViolation               ||
+                  Code == ResultCode.PropertyConstraintViolation   ||
+                  Code == ResultCode.OccurenceConstraintViolation  ||
+                  Code == ResultCode.OccurrenceConstraintViolation ||
+                  Code == ResultCode.TypeConstraintViolation       ||
                   Code == ResultCode.GenericError))
                 return false;
 
