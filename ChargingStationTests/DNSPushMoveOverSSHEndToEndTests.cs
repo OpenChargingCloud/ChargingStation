@@ -547,6 +547,82 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region S4_NoNameServerAnswersWhenItIsDue_ItStaysPlanned_AndMovesOnceOneDoes()
+
+        /// <summary>
+        /// When the move is due, no name server answers: it stays planned, the connection
+        /// stays up, and nothing is said of no address being left. Once the name server
+        /// answers again - asked, and no longer subscribed to, so without another push -, the
+        /// SSH connection moves.
+        /// </summary>
+        [Test]
+        public async Task S4_NoNameServerAnswersWhenItIsDue_ItStaysPlanned_AndMovesOnceOneDoes()
+        {
+
+            await AStation(new DNSChangeSettings(OnDNSChange.MoveOnRemoval, 8, null, null));
+
+            station!.DNSChangeAskAgainAfter = TimeSpan.FromMilliseconds(500);
+
+            void NameServerAt(IPPort Port)
+                => Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                                     { "servers": [ { "address": "127.0.0.1", "port": {{Port}}, "transport": "SSH",
+                                                                                      "ssh": { "hostKeyPins": [ "{{print}}" ] } } ],
+                                                                       "queryTimeoutSeconds": 2, "maxRetries": 0, "useCache": false }
+                                                                     """), out var error),
+                               Is.True, error);
+
+            NameServerAt(nameServerPort);
+
+            var from  = ConnectedTo()!;
+            var to    = Other(from);
+
+            // Its moment is drawn: again, where it would come before the name server is gone.
+            while (true)
+            {
+
+                zone!.Set(A(to));
+                await station.ReconsiderConnectionsToAsync("csms.example.org");
+
+                Assert.That(Status().MoveAt, Is.Not.Null, $"no move is planned: {String.Join("; ", events)}");
+
+                if (Status().MoveAt - DateTimeOffset.UtcNow > TimeSpan.FromSeconds(3))
+                    break;
+
+                zone.Set(A(from), A(to));
+                await station.ReconsiderConnectionsToAsync("csms.example.org");
+
+                Assert.That(Status().MoveAt, Is.Null, "the move is not called off");
+
+            }
+
+            // Port 1 of this host: nobody listens there.
+            NameServerAt(IPPort.Parse(1));
+
+            Assert.That(await Within(() => Status().Pending?.Contains("could not be asked") == true),
+                        Is.True, $"the move did not stay planned: {Status()}, events {String.Join("; ", events)}");
+
+            Assert.Multiple(() => {
+                Assert.That(ConnectedTo(),       Is.EqualTo(from));
+                Assert.That(Status().MoveAt,     Is.Not.Null);
+                Assert.That(events,              Is.Empty);
+                Assert.That(nodes[to].Hellos,    Is.Zero);
+            });
+
+            NameServerAt(nameServerPort);
+
+            Assert.That(await Within(() => EventsOf("DNSPushMovedTarget").Length == 1 && ConnectedTo() == to && PeerAt() == to),
+                        Is.True, $"it did not move: {Status()}, events {String.Join("; ", events)}");
+
+            Assert.Multiple(() => {
+                Assert.That(events,              Has.Count.EqualTo(1));
+                Assert.That(nodes[to].Hellos,    Is.EqualTo(1));
+                Assert.That(Status().Current,    Is.True);
+            });
+
+        }
+
+        #endregion
+
     }
 
 }
