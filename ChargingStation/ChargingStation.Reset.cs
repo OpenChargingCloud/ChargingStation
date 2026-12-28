@@ -65,8 +65,8 @@ namespace cloud.charging.open.ChargingStation
     /// two that can do damage, and a right of its own: "reset-immediate:run".
     /// </para>
     /// <para>
-    /// A Reset of OCPP 2.1 for a single EVSE is left to the node, as before:
-    /// it accepts and does nothing.
+    /// A Reset of OCPP 2.1 for a single EVSE is rejected: this station has
+    /// nothing it could restart of one EVSE alone.
     /// </para>
     /// </remarks>
     public partial class ChargingStation
@@ -174,14 +174,20 @@ namespace cloud.charging.open.ChargingStation
         /// A Reset of OCPP 2.1 OnIdle for the whole station is a restart once
         /// idle: "Accepted" where nothing charges, "Scheduled" where something
         /// does. Immediate, it is a restart at once, and "Accepted". One for a
-        /// single EVSE is the node's, as before.
+        /// single EVSE is "Rejected".
         /// </summary>
         private Task<OCPPv2_1.CS.ResetResponse?> Reset21(OCPPv2_1.CSMS.ResetRequest  Request,
                                                          CancellationToken            CancellationToken)
         {
 
             if (Request.EVSEId.HasValue)
-                return Task.FromResult<OCPPv2_1.CS.ResetResponse?>(null);
+                return Task.FromResult<OCPPv2_1.CS.ResetResponse?>(
+                           new OCPPv2_1.CS.ResetResponse(
+                               Request,
+                               OCPPv2_1.ResetStatus.Rejected,
+                               new OCPPv2_1.StatusInfo("UnsupportedRequest", "This charging station restarts as a whole, and no single EVSE.")
+                           )
+                       );
 
             if (Request.ResetType == OCPPv2_1.ResetType.Immediate)
             {

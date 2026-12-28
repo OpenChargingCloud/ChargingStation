@@ -313,14 +313,22 @@ says so, loudly, at startup.
 18:14:58,901 NOTICE  15118 sdp      SDP is answering on 'eth1', pointing vehicles at port 53256.
 18:14:58,907 NOTICE  15118 slac     SLAC is listening on the powerline interface.
 18:15:17,596 NOTICE  15118 v2g      A vehicle connected to the V2G endpoint.
-18:15:17,617 INFO    15118 v2g      Its first V2GTP frame is ExiMainstream, 12 bytes.
 ```
 
-What is **not** there yet is the session above the listener - SupportedAppProtocol,
-the EXI messages of -2 or -20, the charging loop. A connection is accepted, its
-first V2GTP frame is read and named, and then it is closed again, which is the
-difference between "the listener is bound" and "a vehicle came all the way
-through SLAC and SDP and got here".
+From there the session runs to its end: SupportedAppProtocol settles which
+standard and which mode - ISO 15118-20 is offered before -2, in the mode of the
+outlet behind the socket, and a megawatt coupler offers no -2 -, and the state
+machine of the ISO 15118 library for that pair drives the rest, the charging
+loop, a pause and a renegotiation included. A paused session is kept for the
+vehicle that comes back and can prove it is the one that paused.
+
+What is **not** there yet:
+
+- **Contract certificates are not checked.** A Plug and Charge contract is
+  read, reported and believed, and the log says so.
+- **The session is no OCPP transaction.** What a vehicle agrees on the cable
+  and what the station tells its CSMS of a session are two things that do not
+  know of each other yet.
 
 
 ## Configuration
@@ -1136,20 +1144,30 @@ carries, and not on the browser's.
 
 ### Registering, and the nameplate
 
-Once a connection is up, the OCPP node that made it sends its
-BootNotification, and until the CSMS accepts it the station tells the CSMS
-nothing else: its security events and the events of its monitors wait in the
+Once a BootNotification is on its way, and until the CSMS accepts it, the
+station tells the CSMS nothing else: its security events and the events of its monitors wait in the
 queue, and it sends no heartbeat. A CSMS that answers Pending may still ask
 the station things, and is answered. Pending and Rejected come with how long to
 wait before asking again; where that is 0, and where the CSMS does not answer
 at all, it is a minute. Accepted comes with how often to send a heartbeat, and
 what waited is sent.
 
-A node registers once: after the start, when its first connection is up, and
-when a connection comes back only where it was not accepted yet - one that got
-no answer asks at once, one told to wait waits. A change of the EVSEs, or of
-the nameplate, builds the nodes anew: they hang up, connect again and register
-again, in OCPP 2.1 with the reason `LocalReset` rather than `PowerUp`.
+**A BootNotification is sent when it is asked for**, and never because a
+connection came up: after a restart of the OCPP side - a Reset of the back end,
+**Restart now** and **Restart once idle** -, by a TriggerMessage, by **Register
+again** on the page and by `send BootNotification` at the command line. Once
+asked for, each connection registers on its own, and is asked again when it
+comes back before it was accepted - one that got no answer asks at once, one
+told to wait waits.
+
+**The start of the program does not ask for one yet**; what else is to ask is
+not decided. Until somebody does, `registration` below says `NotAsked`, and
+the station, connected as it is, answers its CSMS and tells it nothing by
+itself: no heartbeat, not how its EVSEs stand, and its transactions and
+security events wait in the queue. So a station just started wants a
+`send BootNotification`. A change of the EVSEs, or of the nameplate, builds
+the nodes anew - they hang up and connect again - and asks for none either; one
+asked for afterwards says `LocalReset` in OCPP 2.1 rather than `PowerUp`.
 
 What the BootNotification says is the `nameplate` section:
 
@@ -1182,6 +1200,44 @@ of each connection: the last part of the address it connects to.
     {"vendor": null, ..., "said": {"vendor": "GraphDefined", ...},
      "registration": {"1.6": {"state": "Accepted", "since": "...", "interval": 300, ...},
                       "2.1": {"state": "Pending",  "nextTry": "...", ...}}}
+
+### What the station says no to
+
+The OCPP nodes the station is made of are also the partners the OCPP tests talk
+to, and as such answer *Accepted* to much that nothing carries out. A back end
+that is told so relies on it, so the station refuses what it does not do. The
+list is `ChargingStation.NotSupported.cs`, and `HonestAnswersTests` holds the
+station to it.
+
+Answered with the error `NotSupported`, and why in its description - after the
+rights are asked for, so that whoever may not ask is told that and not what the
+station can do:
+
+| OCPP 2.1 | why |
+|---|---|
+| `SetChargingProfile`, `GetCompositeSchedule`, `UpdateDynamicSchedule`, `UsePriorityCharging` | there is no smart charging |
+| `NotifyAllowedEnergyTransfer`, `AFRRSignal` | no energy is fed back |
+| `SendLocalList` | there is no local authorization list; `GetLocalListVersion` says 0 |
+| `CustomerInformation` | the data of a customer is not looked for, and none removed |
+| `PublishFirmware`, `UnpublishFirmware` | nothing is published for others |
+| `NotifyCRL` | no revocation list is fetched |
+| `CostUpdated` | no running cost of a back end is shown |
+| `GetFile`, `SendFile`, `DeleteFile`, `ListDirectory` | vendor extensions: no files are kept for a back end |
+| `SetDefaultE2EChargingTariff`, `GetDefaultChargingTariff`, `RemoveDefaultChargingTariff` | vendor extensions: tariffs come with `SetDefaultTariff` |
+| `AttachCable`, `SwipeRFIDCard`, `SetCPVoltage`, `GetPWMValue`, `SetErrorState`, `TimeTravel`, `AdjustTimeScale`, `GetExecutingEnvironment` | vendor extensions of a simulator, over OCPP 1.6 as well |
+
+Answered in the words the message has for it:
+
+- **`GetChargingProfiles`** `NoProfiles`, **`ClearChargingProfile`** `Unknown` and
+  **`ClearCache`** `Rejected`: there is no profile and no cache.
+- **`ChangeAvailability`** `Accepted` where the EVSE is in that state already, and
+  `Rejected` otherwise. An EVSE is taken out of service where the EVSEs are
+  configured, on the page or over its API; over OCPP it would mean building both
+  OCPP nodes anew, and with it hanging up on the back end that asked.
+- **`Reset`** of one EVSE `Rejected`: the station restarts as a whole.
+- **`GetTransactionStatus`** says of a transaction whether it is going on, and
+  whether messages of it still wait - of one the station does not know, that
+  neither is so.
 
 ### Commissioning over SSH
 
@@ -1336,8 +1392,9 @@ of a connection without a login that it can not sign in.
 
 **What it is, once in.** One of the station's connections, like one it
 made. The page shows it as *waiting* until the back end connects and as
-*connected* from then on; the station sends it a BootNotification, the status
-of its EVSEs and its heartbeats, and answers what it asks. Which back end is
+*connected* from then on; the station answers what it asks, and registers with
+it as with any other - see "Registering, and the nameplate" for when that is -,
+after which it is told how the EVSEs stand and gets its heartbeats. Which back end is
 in charge is decided as it always is - the oldest connection that is switched
 on, whoever opened it: a back end that connects beside a CSMS the station
 connected to earlier is registered with and answered, and is told nothing of what
@@ -1953,7 +2010,9 @@ a promise this station can no longer keep - and wrong for a session, which is
 not a promise but a car on a cable. OCPP says the same thing in its own words:
 a `ChangeAvailability` arriving during a transaction is answered `Scheduled`
 and takes effect when that transaction ends. And it is what an operator means
-when they tick the box the evening before the work.
+when they tick the box the evening before the work. (The box is the way to do
+it: the message itself is not carried out by this station yet, see "What the
+station says no to".)
 
 So it now takes effect in three steps. At once: no new session, no new
 reservation, and every reservation that was held for later is let go of, out
@@ -2158,11 +2217,12 @@ Saying something on the front of the station is the operator's to do.
 
 The status of an EVSE comes from its own configuration, from OCPP's
 reservations, and from the sessions;
-the QR code is a real one-time password over the configured secret. The sessions
-are started and stopped by the card readers, and today the only reader with
-anything behind it is the fake one - so a station nobody has touched shows every
-outlet as free. Nothing here is connected to a CSMS, because nothing in this
-station is yet.
+the QR code is a real one-time password over the configured secret. A session is
+started and stopped by a card at a reader, by the back end
+(`RequestStartTransaction`, `RemoteStartTransaction` and their stops), by a web
+payment, by a charging ticket and by the local app. Of the card readers only
+the fake one has anything behind it today, so nobody starts a session with a
+real card yet.
 
 **The power figure is simulated and says so**, on the screen and in the JSON -
 unless the meter of that EVSE is read, see [Meters](#meters); then it is what

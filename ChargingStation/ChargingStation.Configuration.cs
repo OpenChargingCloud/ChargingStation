@@ -1964,6 +1964,10 @@ namespace cloud.charging.open.ChargingStation
             AttachUnlock (chargePoint, chargingStation);
             AttachReports(chargePoint, chargingStation);
 
+            // And what this station does not do, whatever its nodes would say
+            // to it - see ChargingStation.NotSupported.cs.
+            AttachWhatIsNotSupported(chargePoint, chargingStation);
+
             // And the web payments a CSMS takes for this station's EVSEs - see
             // ChargingStation.WebPayments.cs.
             AttachWebPayments  (chargingStation);
