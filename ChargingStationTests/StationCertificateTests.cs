@@ -849,7 +849,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             csms!.SignCertificateStatus = "Rejected";
 
-            var (accepted, said) = await station!.AskForAStationCertificate("a test asked for it");
+            var (accepted, said) = await station!.AskForItsOwnCertificate("a test asked for it");
 
             Assert.Multiple(() => {
                 Assert.That(accepted,                                                       Is.False);
@@ -941,7 +941,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             csms.SignCertificateStatus = "Accepted";
 
             Assert.That((await station.SendSigningRequestToCSMS(byHand, "a test sent it again")).Accepted,    Is.True);
-            Assert.That((await station.AskForAStationCertificate("a test asked for it")).Accepted,            Is.True);
+            Assert.That((await station.AskForItsOwnCertificate("a test asked for it")).Accepted,            Is.True);
 
             Assert.Multiple(() => {
                 Assert.That(WaitingKeys,                                                    Does.Contain(byHand));

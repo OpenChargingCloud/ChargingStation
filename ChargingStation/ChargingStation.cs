@@ -1075,7 +1075,7 @@ namespace cloud.charging.open.ChargingStation
             await ConnectConfiguredConnections();
 
             // A certificate that runs out while a connection stands - see
-            // ChargingStation.NameServerCertificate.cs.
+            // OCPPServingNode.NameServerCertificates.cs of WWCP_OCPP_Node.
             StartLookingAtCertificates();
 
         }

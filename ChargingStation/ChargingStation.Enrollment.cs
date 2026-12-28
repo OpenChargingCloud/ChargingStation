@@ -109,12 +109,6 @@ namespace cloud.charging.open.ChargingStation
                   CertificateEnrollment.NameServer
               ];
 
-        /// <summary>
-        /// How long after its EnrollCertificate was answered the signing request
-        /// goes out: long enough for the answer to be on its way first.
-        /// </summary>
-        internal TimeSpan SigningRequestFollowsAfter { get; set; } = TimeSpan.FromMilliseconds(250);
-
         #endregion
 
 
@@ -163,7 +157,7 @@ namespace cloud.charging.open.ChargingStation
                                "This station has no secure element: its keys are kept in its certificate store.");
 
             return Ask.CertificateType switch {
-                       CertificateEnrollment.ChargingStationCertificate  => Task.FromResult(EnrollStationCertificate(Ask)),
+                       CertificateEnrollment.ChargingStationCertificate  => Task.FromResult(EnrollItsOwnCertificate (Ask)),
                        CertificateEnrollment.ModbusTLSClientCertificate  => Task.FromResult(EnrollMeterCertificate  (Ask)),
                        CertificateEnrollment.ServerCertificate           => Task.FromResult(EnrollServerCertificate (Ask)),
                        CertificateEnrollment.SSHKey                      => Task.FromResult(EnrollSSHKey            (Ask)),
@@ -183,127 +177,6 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-
-        #region (private) EnrollStationCertificate(Ask)
-
-        /// <summary>
-        /// The station's own client certificate towards its CSMS: as a renewal of
-        /// its own (use cases A02/A03 of OCPP 2.1), with the key, the names and the
-        /// request id the CSMS asked for - and the connections that showed the
-        /// certificate replaced show the new one from their next connect on.
-        /// </summary>
-        private CertificateEnrollmentResult EnrollStationCertificate(CertificateEnrollmentAsk Ask)
-        {
-
-            if (Ask.Version != OCPPVersion.OCPP2_1)
-                return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificateType,
-                                                          "This station shows a ChargingStationCertificate on its wss:// connections as OCPP 2.1 only: over OCPP 1.6 it enrolls ModbusTLSClientCertificate.");
-
-            if (!TryAlgorithm(Ask, out var algorithm, out var refused) ||
-                !TryKeyUsages(Ask, out var keyUsages, out var extendedKeyUsages, out refused))
-                return refused!;
-
-            var candidates = ConnectionsShowingACertificate();
-
-            if (candidates.Length == 0)
-                return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificateType,
-                                                          "This station makes no wss:// connection as OCPP 2.1 a certificate could be shown on.");
-
-            // The certificate replaced names the connections; without, those
-            // that show the same as the first.
-            String? replaces = null;
-
-            if (Ask.Replaces is CertificateHash hash)
-            {
-
-                if (IdentityOf(hash, CertificateKind.TLSIdentity) is not CertificateEntry replaced ||
-                    !candidates.Any(connection => connection.CertificateId == replaced.Id))
-                {
-                    return CertificateEnrollmentResult.Reject(CertificateEnrollment.UnknownCertificate,
-                                                              $"No connection of this station shows the certificate of serial number {hash.SerialNumber}.");
-                }
-
-                replaces = replaced.Id;
-
-            }
-            else
-                replaces = candidates[0].CertificateId;
-
-            var connections = candidates.Where (connection => connection.CertificateId == replaces &&
-                                                              (replaces is not null || connection.Id == candidates[0].Id)).
-                                         Select(connection => connection.Id).
-                                         ToArray();
-
-            var before   = Certificates.Get(replaces, CertificateKind.TLSIdentity);
-            var subject  = WithMoreOf(before?.Subject ?? IdentityOf(candidates[0]) ?? cs02.Id.ToString(), Ask.Subject);
-            var target   = replaces ?? $"connection:{candidates[0].Id}";
-
-            if (!OCPPConnecting.Enrollments.CanTake(Ask.CertificateType, target))
-                return TooMany();
-
-            if (!Certificates.TryCreateRequest(CertificateKind.TLSIdentity,
-                                               subject,
-                                               algorithm ?? KeyAlgorithmOf(before),
-                                               new CertificateRequestAsks(null, null, keyUsages, extendedKeyUsages, Ask.SubjectAltNames?.DNSNames.Concat(Ask.SubjectAltNames.IPAddresses)),
-                                               UsagesOf(before),
-                                               null,
-                                               out var request,
-                                               out var error,
-                                               out var notSaved))
-            {
-                return CertificateEnrollmentResult.Reject(notSaved ? "InternalError" : CertificateEnrollment.InvalidExtension,
-                                                          $"No key could be made for '{subject}': {error}");
-            }
-
-            // One at a time for what it replaces, as a renewal of its own.
-            foreach (var waiting in pendingStationCertificates.Values.Where(waiting => waiting.Replaces == replaces).ToArray())
-                if (pendingStationCertificates.TryRemove(waiting.KeyId, out _) && !waiting.ByHand)
-                    Certificates.TryRemoveRequest(waiting.KeyId, out _, out _);
-
-            if (!KeepWaiting(Ask, target, request.Id))
-                return TooMany();
-
-            var pending = new PendingStationCertificate(request.Id,
-                                                        replaces,
-                                                        connections,
-                                                        Ask.RequestId,
-                                                        TimeProvider.GetUtcNow());
-
-            pendingStationCertificates[pending.KeyId] = pending;
-
-            var csr = request.CSR;
-
-            SendLater(Ask, async () => {
-
-                var response = await cs02.OCPP.OUT.SignCertificate(
-                                         new OCPPv2_1.CS.SignCertificateRequest(
-                                             SourceRouting.To(NetworkingNode_Id.CSMS),
-                                             Ask.RequestId,
-                                             csr,
-                                             OCPPv2_1.CertificateSigningUse.ChargingStationCertificate
-                                         )
-                                     );
-
-                if (response.Status != OCPPv2_1.GenericStatus.Accepted)
-                {
-                    GiveUpOn(pending);
-                    return $"{OCPPv2_1.GenericStatusExtensions.AsText(response.Status)}{(response.StatusInfo is not null ? $" ({response.StatusInfo.ReasonCode})" : "")}";
-                }
-
-                return null;
-
-            });
-
-            Log.Notice($"The CSMS had this station make the key {request.Id} for its own certificate by EnrollCertificate {Ask.RequestId}" +
-                       (replaces is not null ? $", to replace {replaces}" : "") +
-                       $". {(connections.Length == 1 ? "The connection goes" : $"{connections.Length} connections go")} on as before until CertificateSigned brings it.",
-                       "ocpp", "certificates", "security");
-
-            return CertificateEnrollmentResult.Accept(request.Id);
-
-        }
-
-        #endregion
 
         #region (private) EnrollMeterCertificate(Ask)
 
@@ -870,13 +743,13 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) ForgetEnrolledKey(Pending)
+        #region (protected override) ForgetEnrolledKey(Pending)
 
         /// <summary>
         /// Let go of the key of an enrollment that gets no certificate: its
         /// signing request, or the server key that waits with no start.
         /// </summary>
-        private void ForgetEnrolledKey(PendingEnrollment Pending)
+        protected override void ForgetEnrolledKey(PendingEnrollment Pending)
         {
 
             if (CertificateEnrollment.IsSSHKey(Pending.CertificateType))
@@ -895,8 +768,7 @@ namespace cloud.charging.open.ChargingStation
 
             }
 
-            pendingStationCertificates.TryRemove(Pending.KeyId, out _);
-            Certificates.TryRemoveRequest(Pending.KeyId, out _, out _);
+            base.ForgetEnrolledKey(Pending);
 
         }
 
@@ -952,15 +824,15 @@ namespace cloud.charging.open.ChargingStation
 
         #endregion
 
-        #region (private) EnrolledCertificateSigned(Request, Pending, CancellationToken)
+        #region (protected override) EnrolledCertificateSigned(Request, Pending)
 
         /// <summary>
         /// CertificateSigned brings the certificate of a key a CSMS had this station
         /// make, other than its own: taken where it is for that key and carries what
         /// was asked for, and put to use.
         /// </summary>
-        private OCPPv2_1.CS.CertificateSignedResponse EnrolledCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
-                                                                                 PendingEnrollment                       Pending)
+        protected override OCPPv2_1.CS.CertificateSignedResponse EnrolledCertificateSigned(OCPPv2_1.CSMS.CertificateSignedRequest  Request,
+                                                                                           PendingEnrollment                       Pending)
         {
 
             OCPPv2_1.CS.CertificateSignedResponse Rejected(String ReasonCode, String Why)
@@ -1150,280 +1022,6 @@ namespace cloud.charging.open.ChargingStation
             }
 
         }
-
-        #endregion
-
-
-        #region (private) SendSigningRequest(Ask, CSR)
-
-        /// <summary>
-        /// SignCertificate with the request id and the type of the EnrollCertificate,
-        /// over the version of OCPP it came over. Null where the CSMS took it,
-        /// otherwise what it said.
-        /// </summary>
-        private async Task<String?> SendSigningRequest(CertificateEnrollmentAsk  Ask,
-                                                       String                    CSR)
-        {
-
-            if (Ask.Version == OCPPVersion.OCPP1_6)
-            {
-
-                if (cs01 is null)
-                    return "this station speaks no OCPP 1.6";
-
-                // The central system is known to the node of OCPP 1.6 by the id it
-                // registered with, not as "CSMS".
-                var registration = PrimaryRegistrationOf(cs01);
-
-                if (registration is null)
-                    return "no central system has this station's OCPP 1.6 node registered";
-
-                var response16 = await cs01.OCPP.OUT.SignCertificate(
-                                           new OCPPv1_6.CP.SignCertificateRequest(
-                                               SourceRouting.To(registration.Destination),
-                                               CSR,
-                                               RequestId:                 cs01.NextRequestId,
-                                               RequestTimestamp:          cs01.Now,
-                                               RequestTimeout:            cs01.OCPP.DefaultRequestTimeout,
-                                               NetworkPath:               NetworkPath.From(cs01.Id),
-                                               SignCertificateRequestId:  Ask.RequestId,
-                                               CertificateType:           Ask.CertificateType
-                                           )
-                                       );
-
-                return response16.Status == OCPPv1_6.GenericStatus.Accepted
-                           ? null
-                           : $"{response16.Status}{(response16.Result is not null ? $" ({response16.Result})" : "")}";
-
-            }
-
-            var response = await cs02.OCPP.OUT.SignCertificate(
-                                     new OCPPv2_1.CS.SignCertificateRequest(
-                                         SourceRouting.To(NetworkingNode_Id.CSMS),
-                                         Ask.RequestId,
-                                         CSR,
-                                         OCPPv2_1.CertificateSigningUse.Parse(Ask.CertificateType)
-                                     )
-                                 );
-
-            return response.Status == OCPPv2_1.GenericStatus.Accepted
-                       ? null
-                       : $"{OCPPv2_1.GenericStatusExtensions.AsText(response.Status)}{(response.StatusInfo is not null ? $" ({response.StatusInfo.ReasonCode})" : "")}";
-
-        }
-
-        #endregion
-
-        #region (private) SendLater(Ask, Send)
-
-        /// <summary>
-        /// Send the signing request of an enrolled key a moment after the answer
-        /// went out - and let go of the key where the CSMS does not take it.
-        /// </summary>
-        private void SendLater(CertificateEnrollmentAsk  Ask,
-                               Func<Task<String?>>       Send)
-        {
-
-            _ = Task.Run(async () => {
-
-                    await Task.Delay(SigningRequestFollowsAfter, TimeProvider);
-
-                    String? said;
-
-                    try
-                    {
-                        said = await Send();
-                    }
-                    catch (Exception e)
-                    {
-                        said = e.Message;
-                    }
-
-                    if (said is null)
-                        return;
-
-                    if (OCPPConnecting.Enrollments.TryTake(Ask.RequestId, out var pending))
-                        ForgetEnrolledKey(pending);
-
-                    Log.Warning($"The signing request of the {Ask.CertificateType} of EnrollCertificate {Ask.RequestId} was not taken: {said}. The key made for it is gone again.",
-                                "ocpp", "certificates", "security");
-
-                }, CancellationToken.None);
-
-        }
-
-        #endregion
-
-        #region (private) KeepWaiting(Ask, Target, KeyId) / TooMany() / LetGoOfExpiredEnrollments()
-
-        /// <summary>
-        /// Keep the key waiting for its certificate - in place of one that waits for
-        /// the same - and let go of what is no longer waited for.
-        /// </summary>
-        private Boolean KeepWaiting(CertificateEnrollmentAsk  Ask,
-                                    String                    Target,
-                                    String                    KeyId)
-        {
-
-            if (!OCPPConnecting.Enrollments.TryAdd(new PendingEnrollment(Ask.RequestId,
-                                                                         Ask.CertificateType,
-                                                                         Target,
-                                                                         KeyId,
-                                                                         Ask,
-                                                                         TimeProvider.GetUtcNow()),
-                                                   out var replaced,
-                                                   out var expired))
-            {
-                return false;
-            }
-
-            foreach (var gone in expired.Append(replaced).OfType<PendingEnrollment>())
-                LetGoOf(gone);
-
-            return true;
-
-        }
-
-        private static CertificateEnrollmentResult TooMany()
-
-            => CertificateEnrollmentResult.Reject(CertificateEnrollment.TooManyPendingRequests,
-                                                  $"This station keeps {CertificateEnrollment.MaxPendingEnrollments} keys waiting for their certificates already.");
-
-        private void LetGoOfExpiredEnrollments()
-        {
-            foreach (var gone in OCPPConnecting.Enrollments.Expire())
-                LetGoOf(gone);
-        }
-
-        private void LetGoOf(PendingEnrollment Gone)
-        {
-
-            ForgetEnrolledKey(Gone);
-
-            Log.Info($"The key {Gone.KeyId} of EnrollCertificate {Gone.RequestId} no longer waits for its certificate.", "ocpp", "certificates", "security");
-
-        }
-
-        #endregion
-
-        #region (private) TryAlgorithm(Ask, ...) / TryKeyUsages(Ask, ...)
-
-        private static Boolean TryAlgorithm(CertificateEnrollmentAsk          Ask,
-                                            out String?                       Algorithm,
-                                            out CertificateEnrollmentResult?  Refused)
-        {
-
-            Algorithm  = null;
-            Refused    = null;
-
-            if (Ask.KeyAlgorithm is null)
-                return true;
-
-            if (KeyAlgorithm.Find(Ask.KeyAlgorithm) is not KeyAlgorithm found)
-            {
-                Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.KeyAlgorithmNotSupported,
-                                                             $"This station makes no key '{Ask.KeyAlgorithm}': {String.Join(", ", KeyAlgorithm.All.Select(one => one.Id))}.");
-                return false;
-            }
-
-            Algorithm = found.Id;
-            return true;
-
-        }
-
-        private static Boolean TryKeyUsages(CertificateEnrollmentAsk          Ask,
-                                            out IReadOnlyList<String>?        KeyUsages,
-                                            out IReadOnlyList<String>?        ExtendedKeyUsages,
-                                            out CertificateEnrollmentResult?  Refused)
-        {
-
-            KeyUsages          = null;
-            ExtendedKeyUsages  = null;
-            Refused            = null;
-
-            if (Ask.Extension(CertificateEnrollment.KeyUsage) is not EnrollmentExtension usage)
-                return true;
-
-            KeyUsages          = usage.Texts("keyUsages");
-            ExtendedKeyUsages  = usage.Texts("extendedKeyUsages");
-
-            if (KeyUsages is null || ExtendedKeyUsages is null)
-            {
-                Refused = CertificateEnrollmentResult.Reject(CertificateEnrollment.InvalidExtension,
-                                                             "The key usages and extended key usages are arrays of texts.");
-                return false;
-            }
-
-            return true;
-
-        }
-
-        #endregion
-
-        #region (private) IdentityOf(Hash, Kind)
-
-        /// <summary>
-        /// The identity of the given kind a certificate hash names: by its serial
-        /// number, which is unique per issuer, and the hash of its issuer's name.
-        /// </summary>
-        private CertificateEntry? IdentityOf(CertificateHash  Hash,
-                                             CertificateKind  Kind)
-        {
-
-            static String Plain(String Hex)
-                => Hex.Replace(":", "").TrimStart('0').ToUpperInvariant();
-
-            return Certificates.ByKind(Kind).
-                                FirstOrDefault(entry => Plain(entry.SerialNumber) == Plain(Hash.SerialNumber));
-
-        }
-
-        #endregion
-
-        #region (private static) DistinguishedName(Subject) / WithMoreOf(Subject, Asked)
-
-        /// <summary>
-        /// The distinguished name of the given attributes, as the store reads one.
-        /// </summary>
-        private static String DistinguishedName(CertificateSubject Subject)
-
-            => String.Join(", ", Parts(Subject));
-
-        /// <summary>
-        /// The station's own subject, with what the CSMS may add to it: the
-        /// organizational unit, the country and the serial number.
-        /// </summary>
-        private static String WithMoreOf(String               Own,
-                                         CertificateSubject?  Asked)
-        {
-
-            var parts = Parts(new CertificateSubject(null, null, Asked?.OrganizationalUnitName, Asked?.CountryName, Asked?.SerialNumber)).ToArray();
-
-            if (parts.Length == 0)
-                return Own;
-
-            var own = Own.Contains('=')
-                          ? Own
-                          : $"CN={Escaped(Own)}";
-
-            return String.Join(", ", parts.Prepend(own));
-
-        }
-
-        private static IEnumerable<String> Parts(CertificateSubject Subject)
-        {
-            if (Subject.CommonName             is String cn) yield return $"CN={Escaped(cn)}";
-            if (Subject.OrganizationalUnitName is String ou) yield return $"OU={Escaped(ou)}";
-            if (Subject.OrganizationName       is String o)  yield return $"O={Escaped(o)}";
-            if (Subject.CountryName            is String c)  yield return $"C={Escaped(c)}";
-            if (Subject.SerialNumber           is String sn) yield return $"SERIALNUMBER={Escaped(sn)}";
-        }
-
-        private static String Escaped(String Text)
-
-            => String.Concat(Text.Select(character => character is ',' or '+' or '"' or '\\' or '<' or '>' or ';' or '='
-                                                         ? "\\" + character
-                                                         : character.ToString()));
 
         #endregion
 

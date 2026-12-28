@@ -1525,7 +1525,7 @@ servers are shown is asked for in the same way, as a `DNSClientCertificate`, and
 shown to them alone; a CSMS that does not know this type refuses it, and they go on
 being shown the one before. `EnrollCertificate` of that type gives a name server its
 first certificate, or a new one at any time: its extension `name-server` names the
-`servers` by their ids. The code is in `ChargingStation.NameServerCertificate.cs`.
+`servers` by their ids. The code is in `OCPPServingNode.NameServerCertificates.cs` of `WWCP_OCPP_Node`.
 
 A certificate that came from a CA below the operator's root travels with the
 certificates of the CAs between: brought with them - as a CA hands a chain back,
@@ -1543,7 +1543,8 @@ A certificate for a vehicle (`V2GCertificate`) is refused: this station keeps
 no key of its own a vehicle is shown. Asking for a certificate over OCPP 1.6
 is not built. `StationCertificateTests` holds the station to all of it against
 a CSMS over TLS that asks for a client certificate; the code is in
-`ChargingStation.StationCertificate.cs` and `Connections/CSMSRootCertificates.cs` of `WWCP_OCPP_Node`.
+`ChargingStation.StationCertificate.cs`, and in `Serving/OCPPServingNode.OwnCertificate.cs`
+and `Connections/CSMSRootCertificates.cs` of `WWCP_OCPP_Node`.
 
 
 ## Meters
