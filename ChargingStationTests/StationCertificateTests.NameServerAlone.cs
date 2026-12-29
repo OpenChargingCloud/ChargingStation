@@ -52,7 +52,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// Connected with its own certificate, good for a year, while its name server is shown
         /// another one, good for the given number of days.
         /// </summary>
-        private async Task<(String Connection, String Own, String Shown, X509Certificate2 ShownCertificate, DNSPushMoveEndToEndTests.LocalController LC)> ConnectedBesideAnotherAtItsNameServer(Int32 Days)
+        private async Task<(String Connection, String Own, String Shown, X509Certificate2 ShownCertificate, DNSPushMoveEndToEndTests.LocalController LC)> ConnectedBesideAnotherAtItsNameServer(Int32 Days, String Version = "2.1")
         {
 
             Kept(ca);
@@ -60,7 +60,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             var (own,   _)            = AKeyWithACertificate();
             var (shown, certificate)  = AKeyWithACertificate(Days);
 
-            var connection            = Added(own);
+            var connection            = Added(own, Version);
             var lc                    = await BelowALocalController(shown);
 
             LetIn(lc, certificate);
@@ -90,6 +90,26 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                     )));
 
             return enroll;
+
+        }
+
+        /// <summary>
+        /// What the CA for the stations would make of the key of the given certificate, were it
+        /// a server's.
+        /// </summary>
+        private X509Certificate2 AServers(X509Certificate2 Certificate)
+        {
+
+            var request      = new CertificateRequest(new X500DistinguishedName("CN=cs001"), Certificate.PublicKey, HashAlgorithmName.SHA256);
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], true));
+
+            using var caKey  = clientCA.GetECDsaPrivateKey()!;
+
+            var certificate  = request.Create(clientCA.SubjectName, X509SignatureGenerator.CreateForECDsa(caKey), DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(100), Guid.NewGuid().ToByteArray());
+
+            certificates.Add(certificate);
+
+            return certificate;
 
         }
 
@@ -198,6 +218,81 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
+        #region ACertificateThatDoesNotCome_IsAskedForAnewAfterSevenDays(OfTheNameServer)
+
+        /// <summary>
+        /// The CSMS accepted the request, and its certificate does not come: for seven days
+        /// the station waits with the key it has, though it asks once a day at most and looks
+        /// all the time. Then that key is given up, and the certificate asked for with a new
+        /// one: what comes for the first key by then is rejected, and what comes for the
+        /// second is taken.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        [CancelAfter(120000)]
+        public async Task ACertificateThatDoesNotCome_IsAskedForAnewAfterSevenDays(Boolean OfTheNameServer, CancellationToken CancellationToken)
+        {
+
+            await station!.DisposeAsync();
+
+            clock          = new KioskTests.MovableClock(DateTimeOffset.UtcNow);
+            station        = TestStations.New(directory, TestStations.Offline, Clock: clock);
+
+            var type       = OfTheNameServer ? DNSClientCertificate : "ChargingStationCertificate";
+            var lc         = (DNSPushMoveEndToEndTests.LocalController?) null;
+
+            // Good for longer than the seven days, so that it is not its end that makes
+            // the station ask again.
+            if (OfTheNameServer)
+                (_, _, _, _, lc) = await ConnectedBesideAnotherAtItsNameServer(Days: 20);
+
+            else
+                await Connected(Days: 20);
+
+            await Until(() => Asked(type).Length == 1 && WaitingKeys.Count() == 1, "Asking for the next certificate");
+
+            var first      = WaitingKeys.Single();
+            var tooLate    = Issued(Asked(type)[0]["csr"]!.Value<String>()!);
+
+            station.CertificatesAreLookedAtEvery = TimeSpan.FromMilliseconds(100);
+
+            clock.Now     += TimeSpan.FromDays(7) - TimeSpan.FromMinutes(5);
+
+            await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(csms!.Requests("SignCertificate"),  Has.Length.EqualTo(1),         "asked for anew before the seven days were over");
+                Assert.That(WaitingKeys,                        Is.EqualTo(new[] { first }));
+            });
+
+            clock.Now     += TimeSpan.FromMinutes(10);
+
+            await Until(() => Asked(type).Length == 2, "Asking for the certificate anew once the seven days were over");
+
+            await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(csms!.Requests("SignCertificate"),  Has.Length.EqualTo(2),         "asked for more than once");
+                Assert.That(WaitingKeys.ToArray(),              Has.Length.EqualTo(1));
+                Assert.That(WaitingKeys,                        Does.Not.Contain(first),       "the key given up waits still");
+            });
+
+            var next       = Issued(Asked(type)[1]["csr"]!.Value<String>()!);
+
+            if (lc is not null)
+                LetIn(lc, next);
+
+            Assert.That((await csms!.Ask("CertificateSigned", Signed(tooLate, type)))["status"]?.Value<String>(),  Is.EqualTo("Rejected"));
+            Assert.That((await csms. Ask("CertificateSigned", Signed(next,    type)))["status"]?.Value<String>(),  Is.EqualTo("Accepted"));
+
+            await Until(() => (OfTheNameServer ? ShownToTheNameServer : Entry.CertificateId) == IdOf(next), "Showing the certificate that came");
+
+            Assert.That(WaitingKeys, Is.Empty);
+
+        }
+
+        #endregion
+
         #region ACSMSThatKnowsNoSuchType_CostsNothing()
 
         /// <summary>
@@ -300,12 +395,7 @@ namespace cloud.charging.open.ChargingStation.Tests
             var next       = Issued(csr);
             var elsewhere  = Issued(AKey("cs001").CSR);
 
-            // The same key, for a server.
-            var request    = new CertificateRequest(new X500DistinguishedName("CN=cs001"), next.PublicKey, HashAlgorithmName.SHA256);
-            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], true));
-
-            using var caKey    = clientCA.GetECDsaPrivateKey()!;
-            using var aServers = request.Create(clientCA.SubjectName, X509SignatureGenerator.CreateForECDsa(caKey), DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(100), Guid.NewGuid().ToByteArray());
+            var aServers   = AServers(next);
 
             async Task<String> Said(X509Certificate2 Certificate, String? Type)
             {
@@ -325,19 +415,20 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region EnrollCertificate_GivesANameServerItsFirstCertificate_AndTheNext()
+        #region EnrollCertificate_GivesANameServerItsFirstCertificate_AndTheNext(Version)
 
         /// <summary>
         /// A name server that is shown none: the CSMS names it by its id, and it is shown the
         /// certificate the station's new key gets. The next one is enrolled without naming it, as
-        /// it is the only one that is shown a certificate.
+        /// it is the only one that is shown a certificate. Over OCPP 2.1 as over OCPP 1.6.
         /// </summary>
-        [Test]
+        [TestCase("2.1")]
+        [TestCase("1.6")]
         [CancelAfter(120000)]
-        public async Task EnrollCertificate_GivesANameServerItsFirstCertificate_AndTheNext(CancellationToken CancellationToken)
+        public async Task EnrollCertificate_GivesANameServerItsFirstCertificate_AndTheNext(String Version, CancellationToken CancellationToken)
         {
 
-            var (_, own, _)  = await Connected();
+            var (_, own, _)  = await Connected(Version: Version);
             var lc           = await BelowALocalController(own);
 
             Assert.That(station!.TryUpdateDNSConfiguration(JObject.Parse($$"""
@@ -391,6 +482,88 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Enrolled(71, "LC");
             await Enrolled(72);
+
+            Assert.Multiple(() => {
+                Assert.That(Entry.CertificateId,                     Is.EqualTo(own),  "the connection was switched to the certificate of the name server");
+                Assert.That(station.OCPPConnecting.Enrollments.All,  Is.Empty);
+                Assert.That(WaitingKeys,                             Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region OverOCPP16_TheStationAsksOnlyWhereItIsTold()
+
+        /// <summary>
+        /// A station asks by itself in the SignCertificate of OCPP 2.1 alone: over OCPP 1.6 the
+        /// certificate of its name server runs out within thirty days, and nothing is asked for
+        /// until its central system says EnrollCertificate. A central system that then refuses
+        /// the request costs nothing; and of what it signs, only a TLS client's certificate,
+        /// brought under its own number and type, is taken and shown.
+        /// </summary>
+        [Test]
+        [CancelAfter(120000)]
+        public async Task OverOCPP16_TheStationAsksOnlyWhereItIsTold(CancellationToken CancellationToken)
+        {
+
+            var (_, own, shown, _, lc) = await ConnectedBesideAnotherAtItsNameServer(Days: 10, Version: "1.6");
+
+            await Until(() => station!.RegistrationStateOf(Entry.Id) == "Accepted", "Being accepted by the central system");
+
+            station!.CertificatesAreLookedAtEvery = TimeSpan.FromMilliseconds(100);
+
+            await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(csms!.Requests("SignCertificate"),  Is.Empty,  "asked for by itself over OCPP 1.6");
+                Assert.That(WaitingKeys,                        Is.Empty);
+                Assert.That(station.Log.Recent(500).Select(entry => entry.Message).Where(said => said.Contains("A certificate for the name servers")),
+                                                                Is.Empty,  "a key was made for a request nobody could be sent");
+            });
+
+            // Refused: the key is gone again, and the name server is shown what it was shown.
+            csms!.SignCertificateStatus = "Rejected";
+
+            Assert.That((await csms.Ask("EnrollCertificate", EnrollForNameServers(80)))["status"]?.Value<String>(), Is.EqualTo("Accepted"));
+
+            await Until(() => Asked(DNSClientCertificate).Length == 1 && !WaitingKeys.Any() && station.OCPPConnecting.Enrollments.All.Count == 0,
+                        "Letting go of the key once the central system refused it");
+
+            Assert.That(ShownToTheNameServer, Is.EqualTo(shown));
+
+            // Promised.
+            csms.SignCertificateStatus = "Accepted";
+
+            Assert.That((await csms.Ask("EnrollCertificate", EnrollForNameServers(81)))["status"]?.Value<String>(), Is.EqualTo("Accepted"));
+
+            await Until(() => Asked(DNSClientCertificate).Length == 2, "Asking for the certificate in SignCertificate");
+
+            var asked = Asked(DNSClientCertificate)[1];
+            var next  = Issued(asked["csr"]!.Value<String>()!);
+
+            Assert.That(asked["requestId"]?.Value<Int32>(), Is.EqualTo(81));
+
+            async Task<String?> Said(X509Certificate2 Certificate, String Type, Int32 RequestId)
+            {
+                var signed = Signed(Certificate, Type);
+                signed.Add("requestId", RequestId);
+                return (await csms.Ask("CertificateSigned", signed))["status"]?.Value<String>();
+            }
+
+            Assert.That(await Said(next,            "ModbusTLSClientCertificate",  81),  Is.EqualTo("Rejected"),  "of another type");
+            Assert.That(await Said(next,            DNSClientCertificate,          80),  Is.EqualTo("Rejected"),  "under the number of the request that was refused");
+            Assert.That(await Said(AServers(next),  DNSClientCertificate,          81),  Is.EqualTo("Rejected"),  "a server's");
+
+            Assert.That(WaitingKeys.ToArray(), Has.Length.EqualTo(1), "the key waits no longer");
+
+            LetIn(lc, next);
+
+            Assert.That(await Said(next,            DNSClientCertificate,          81),  Is.EqualTo("Accepted"));
+
+            await Until(() => ShownToTheNameServer == IdOf(next), "Showing the name server the enrolled certificate", () => $"It is shown {ShownToTheNameServer}.");
+
+            Assert.That(await ResolvesItsCSMS(), Is.True);
 
             Assert.Multiple(() => {
                 Assert.That(Entry.CertificateId,                     Is.EqualTo(own),  "the connection was switched to the certificate of the name server");

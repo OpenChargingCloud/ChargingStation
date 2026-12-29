@@ -233,6 +233,11 @@ namespace cloud.charging.open.ChargingStation.Tests
         private ChargingStation?  station;
         private CSMS?             csms;
 
+        /// <summary>
+        /// The clock of the station, for a test that moves it; the system's otherwise.
+        /// </summary>
+        private KioskTests.MovableClock?  clock;
+
         private X509Certificate2  ca         = default!;
         private X509Certificate2  otherCA    = default!;
         private X509Certificate2  clientCA   = default!;
@@ -291,6 +296,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             station  = null;
             csms     = null;
+            clock    = null;
 
             TestStations.ForgetIssuingCAs(issuingCAs);
             issuingCAs.Clear();
@@ -441,7 +447,7 @@ namespace cloud.charging.open.ChargingStation.Tests
         private async Task Start(TimeSpan? GetsThroughWithin = null)
         {
 
-            station = await TestStations.Booted(station!, directory);
+            station = await TestStations.Booted(station!, directory, clock);
 
             station.SwitchesToANewCertificateAfter    = TimeSpan.FromMilliseconds(200);
             station.ANewCertificateGetsThroughWithin  = GetsThroughWithin ?? TimeSpan.FromSeconds(15);
@@ -513,9 +519,9 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// A connection to the CSMS, written down before the station starts,
         /// that shows the certificate of the given key.
         /// </summary>
-        private String Added(String KeyId)
+        private String Added(String KeyId, String Version = "2.1")
         {
-            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("The CSMS"), org.GraphDefined.Vanaheimr.Hermod.HTTP.URL.Parse(URL), "CSMS", true, null, KeyId, out var id, out var error),
+            Assert.That(station!.Connections.TryAddConnection(I18NString.Create("The CSMS"), org.GraphDefined.Vanaheimr.Hermod.HTTP.URL.Parse(URL), "CSMS", true, null, KeyId, out var id, out var error, OCPPVersion: Version),
                         Is.True, error);
             return id!;
         }
@@ -546,13 +552,14 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// that certificate.
         /// </summary>
         private async Task<(String Connection, String KeyId, X509Certificate2 Certificate)> Connected(Int32      Days                = 365,
-                                                                                                    TimeSpan?  GetsThroughWithin   = null)
+                                                                                                    TimeSpan?  GetsThroughWithin   = null,
+                                                                                                    String     Version             = "2.1")
         {
 
             Kept(ca);
 
             var (keyId, certificate)  = AKeyWithACertificate(Days);
-            var connection            = Added(keyId);
+            var connection            = Added(keyId, Version);
 
             await Start(GetsThroughWithin);
 

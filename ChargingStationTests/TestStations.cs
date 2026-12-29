@@ -191,15 +191,17 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// </remarks>
         /// <param name="Station">The station, made by <see cref="New"/> in the given directory with nothing else of its own, and not started.</param>
         /// <param name="Directory">Its directory.</param>
+        /// <param name="Clock">The clock it was made with, where that is not the system's.</param>
         public static Task<ChargingStation> Started(ChargingStation  Station,
-                                                    String           Directory)
+                                                    String           Directory,
+                                                    TimeProvider?    Clock   = null)
         {
 
             var attempt = 0;
 
             return TestPorts.StartedOnFreshPorts(() => attempt++ == 0
                                                            ? Station
-                                                           : New(Directory));
+                                                           : New(Directory, Clock: Clock));
 
         }
 
@@ -220,11 +222,13 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// </remarks>
         /// <param name="Station">The station, made by <see cref="New"/> in the given directory with nothing else of its own, and not started.</param>
         /// <param name="Directory">Its directory.</param>
+        /// <param name="Clock">The clock it was made with, where that is not the system's.</param>
         public static async Task<ChargingStation> Booted(ChargingStation  Station,
-                                                         String           Directory)
+                                                         String           Directory,
+                                                         TimeProvider?    Clock   = null)
         {
 
-            var started = await Started(Station, Directory);
+            var started = await Started(Station, Directory, Clock);
 
             _ = started.SendBootNotifications();
 
