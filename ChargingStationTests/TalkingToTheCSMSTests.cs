@@ -461,26 +461,26 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) SwitchTheEVSEs()
+        #region (private) ChangeTheEVSEs()
 
         /// <summary>
-        /// Take every EVSE out of service, or put it back: a change that builds
-        /// the OCPP nodes anew.
+        /// Let every EVSE deliver a little more: a change that builds the OCPP
+        /// nodes anew.
         /// </summary>
-        private void SwitchTheEVSEs()
+        private void ChangeTheEVSEs()
         {
 
-            var switched = new JObject(
+            var changed  = new JObject(
                                new JProperty("evses", new JArray(
                                    station!.EVSEs.Select(evse => {
                                        var json = evse.ToJSON();
-                                       json["operative"] = !evse.Operative;
+                                       json["maxPower_kW"] = evse.MaxPower_kW + 1;
                                        return json;
                                    })
                                ))
                            );
 
-            Assert.That(station.TryUpdateEVSEConfiguration(switched, _ => true, out _, out var error, out _), Is.True, error);
+            Assert.That(station.TryUpdateEVSEConfiguration(changed, _ => true, out _, out var error, out _), Is.True, error);
 
         }
 
@@ -620,7 +620,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Connected(Version);
 
-            SwitchTheEVSEs();
+            ChangeTheEVSEs();
 
             // Sent by no node by itself: asked for, as after a reboot.
             await TestStations.BootsAgain(station!, Version);
@@ -656,7 +656,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             await Connected(Version);
 
-            SwitchTheEVSEs();
+            ChangeTheEVSEs();
 
             Assert.That(await Within(() => csms!.Accepted == 2 && csms.Connections == 1), Is.True, "the station did not connect again");
 
@@ -682,7 +682,7 @@ namespace cloud.charging.open.ChargingStation.Tests
                                                               out _, out var error, OCPPVersion: "2.1"),
                         Is.True, error);
 
-            SwitchTheEVSEs();
+            ChangeTheEVSEs();
 
             await Task.Delay(TimeSpan.FromSeconds(2));
 
@@ -988,7 +988,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
             Assert.That(await Within(() => Registration(Version) == "Accepted"), Is.True, $"the station is {Registration(Version)}");
 
-            SwitchTheEVSEs();
+            ChangeTheEVSEs();
 
             // Sent by no node by itself: asked for, as after a reboot.
             await TestStations.BootsAgain(station!, Version);

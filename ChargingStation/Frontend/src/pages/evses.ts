@@ -20,7 +20,8 @@ import { html, nothing, render, repeat } from '@node/view';
  * with a ChangeAvailability too: with it off, nobody can charge at any EVSE,
  * whatever its own switch says.
  *
- * Saving rebuilds the OCPP nodes from the new list, so what this page shows and
+ * Saving anything but switches rebuilds the OCPP nodes from the new list, and
+ * switches are told to those there are, so what this page shows and
  * what a back end would be told about this station are never two different
  * things. No restart is owed.
  *

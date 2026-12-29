@@ -1126,16 +1126,17 @@ namespace cloud.charging.open.ChargingStation
         /// question is asked under the same lock that then applies the change,
         /// so nothing can slip in between being allowed and being done.
         ///
-        /// The OCPP nodes are rebuilt from the new list, because they are told
-        /// what they are made of when they are built and there is no way to
-        /// tell them otherwise afterwards. What they were connected to is said
+        /// Where only switches were turned - which EVSEs are in service, and
+        /// with "operative" beside the list the station as a whole; left out, it
+        /// stays as it is - the OCPP nodes are told so and stay, and with them
+        /// what they are connected to - see ChargingStation.Availability.cs.
+        ///
+        /// For everything else they are rebuilt from the new list, because they
+        /// are told what they are made of when they are built and there is no
+        /// way to tell them otherwise afterwards. What they were connected to is said
         /// goodbye to: the old nodes hang up and are stopped, and what this
         /// station connects to is connected to again through the new ones - see
         /// ConnectAgain. A CSMS sees the connection close and come back.
-        ///
-        /// Beside the list, "operative" takes the station as a whole out of
-        /// service or into it; left out, it stays as it is. Where nothing else
-        /// changed, no node is built anew - see ChargingStation.Availability.cs.
         /// </remarks>
         /// <param name="JSON">The new list.</param>
         /// <param name="IsAllowed">Asked with the kind of change this turns out to be.</param>
@@ -1210,15 +1211,19 @@ namespace cloud.charging.open.ChargingStation
                     return false;
                 }
 
-                // The switch of the station, and first: it needs no new
-                // nodes, and those built below are told it.
-                if (station != IsOperative && !TryTurnTheSwitches(station, EVSEs, "the page of the EVSEs", out Error))
+                // Switches alone need no new nodes. With more than them, the
+                // one of the station goes first: the nodes built below are
+                // told it, as they are told those of the EVSEs.
+                var switchesAlone = (evseChange & ~EVSEChange.Availability) == EVSEChange.None;
+
+                if ((switchesAlone || station != IsOperative) &&
+                    !TryTurnTheSwitches(station, switchesAlone ? evses : EVSEs, "the page of the EVSEs", out Error))
                 {
                     NotSaved = true;
                     return false;
                 }
 
-                if (evseChange == EVSEChange.None)
+                if (switchesAlone)
                     return true;
 
                 // Everything this refuses is the file's: read, replaced, written.

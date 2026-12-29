@@ -27,6 +27,8 @@ using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
 
+using OCPPv2_1 = cloud.charging.open.protocols.OCPPv2_1;
+
 using cloud.charging.open.ChargingStation.EVSEs;
 
 #endregion
@@ -597,6 +599,104 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(closed,      Is.EqualTo("Accepted"));
                 Assert.That(leftClosed,  Is.Zero);
                 Assert.That(anywhere,    Is.EqualTo("Unavailable"));
+            });
+
+        }
+
+        #endregion
+
+        #region (private) ListWith(Change)
+
+        /// <summary>
+        /// What the page of the EVSEs sends once somebody changed EVSE 1 on it.
+        /// </summary>
+        private JObject ListWith(Action<JObject> Change)
+        {
+
+            var evses = new JArray(station!.EVSEs.Select(evse => evse.ToJSON()));
+
+            Change((JObject) evses[0]);
+
+            return new JObject(new JProperty("evses", evses));
+
+        }
+
+        #endregion
+
+        #region ThePage_TurnsTheSwitchOfAnEVSE_WithoutHangingUp(Version)
+
+        /// <summary>
+        /// As a back end's own request does: also while somebody is charging.
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task ThePage_TurnsTheSwitchOfAnEVSE_WithoutHangingUp(String Version)
+        {
+
+            await Connected(Version);
+
+            var node16    = station!.OCPPv1_6Node;
+            var node21    = station. OCPPv2_1Node;
+
+            Assert.That(station.TryStartLocally(1, card, out _, out _, out var error), Is.True, error);
+
+            var out1      = station.TryUpdateEVSEConfiguration(ListWith(evse => evse["operative"] = false),  _ => true,  out var change,  out error,    out _);
+            var during    = StateOf(1);
+            var charging  = station.Transactions.RunningAt(1) is not null;
+            var inTheFile = SwitchesInTheFile();
+
+            Assert.That(station.TryStopSession(1, out _, out var notStopped), Is.True, notStopped);
+
+            var toldOut   = await Told(1, "Unavailable");
+
+            var in1       = station.TryUpdateEVSEConfiguration(ListWith(evse => evse["operative"] = true),   _ => true,  out _,           out var why,  out _);
+            var toldIn    = await Told(1, "Available");
+
+            Assert.Multiple(() => {
+                Assert.That(out1,                  Is.True,  error);
+                Assert.That(change,                Is.EqualTo(EVSEChange.Availability));
+                Assert.That(during,                Is.EqualTo("occupied"));
+                Assert.That(charging,              Is.True,  "the session was ended");
+                Assert.That(inTheFile,             Is.EqualTo(new[] { true, false, true, true }));
+                Assert.That(toldOut,               Is.True,  "the back end was not told that it is Unavailable");
+                Assert.That(in1,                   Is.True,  why);
+                Assert.That(toldIn,                Is.True,  "the back end was not told that it is Available");
+                Assert.That(csms!.Accepted,        Is.EqualTo(1), "the connection was made anew");
+                Assert.That(station.OCPPv1_6Node,  Is.SameAs(node16));
+                Assert.That(station.OCPPv2_1Node,  Is.SameAs(node21));
+            });
+
+        }
+
+        #endregion
+
+        #region ASwitchTurnedWithMoreThanThat_IsToldToTheNodesBuiltAnew()
+
+        /// <summary>
+        /// The nodes are told what an EVSE may deliver when they are built, and
+        /// what is in service with it.
+        /// </summary>
+        [Test]
+        public void ASwitchTurnedWithMoreThanThat_IsToldToTheNodesBuiltAnew()
+        {
+
+            var node21   = station!.OCPPv2_1Node;
+
+            var list     = ListWith(evse => { evse["operative"] = false; evse["maxPower_kW"] = 23.0; });
+            list["operative"] = false;
+
+            var done     = station.TryUpdateEVSEConfiguration(list, _ => true, out var change, out var error, out _);
+
+            Assert.That(station.OCPPv2_1Node.TryGetEVSE(OCPPv2_1.EVSE_Id.Parse(1), out var evse1), Is.True);
+
+            Assert.Multiple(() => {
+                Assert.That(done,                                         Is.True,  error);
+                Assert.That(change,                                       Is.EqualTo(EVSEChange.Availability | EVSEChange.PowerLimits));
+                Assert.That(station.OCPPv2_1Node,                         Is.Not.SameAs(node21), "the nodes were not built anew");
+                Assert.That(station.OCPPv2_1Node.AdminStatus.ToString(),  Is.EqualTo("Inoperative"));
+                Assert.That(evse1!.AdminStatus.ToString(),                Is.EqualTo("Inoperative"));
+                Assert.That(Switches(),                                   Is.EqualTo(new[] { false, false, true, true }));
+                Assert.That(SwitchesInTheFile(),                          Is.EqualTo(Switches()));
             });
 
         }

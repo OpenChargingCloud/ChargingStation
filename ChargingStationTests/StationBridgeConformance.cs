@@ -119,8 +119,8 @@ namespace cloud.charging.open.ChargingStation.Tests
 
 
         /// <summary>
-        /// The EVSEs taken out of service, or put back into it: a change of the
-        /// EVSEs, for which the station builds its OCPP nodes anew.
+        /// The EVSEs allowed to deliver a little more: a change of the EVSEs, for
+        /// which the station builds its OCPP nodes anew.
         /// </summary>
         public void NewOCPPNodes()
         {
@@ -129,14 +129,14 @@ namespace cloud.charging.open.ChargingStation.Tests
                               new JProperty("evses", new JArray(
                                   Station.EVSEs.Select(evse => {
                                       var json = evse.ToJSON();
-                                      json["operative"] = !evse.Operative;
+                                      json["maxPower_kW"] = evse.MaxPower_kW + 1;
                                       return json;
                                   })
                               ))
                           );
 
             Assert.That(Station.TryUpdateEVSEConfiguration(changed, _ => true, out var change, out var error, out _), Is.True, error);
-            Assert.That(change, Is.Not.EqualTo(EVSEChange.None), "changing the EVSEs' service is a change");
+            Assert.That(change, Is.Not.EqualTo(EVSEChange.None), "another power limit is a change");
 
         }
 

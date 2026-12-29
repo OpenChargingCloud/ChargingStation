@@ -159,18 +159,18 @@ namespace cloud.charging.open.ChargingStation.Tests
 
                     nodes.AddRange([ station.OCPPv1_6Node, station.OCPPv2_1Node ]);
 
-                    var switched = new JObject(
+                    var changed = new JObject(
                                        new JProperty("evses", new JArray(
                                            station.EVSEs.Select(evse => {
                                                var json = evse.ToJSON();
-                                               json["operative"] = !evse.Operative;
+                                               json["maxPower_kW"] = evse.MaxPower_kW + 1;
                                                return json;
                                            })
                                        ))
                                    );
 
-                    Assert.That(station.TryUpdateEVSEConfiguration(switched, _ => true, out var kind, out var error, out _), Is.True, error);
-                    Assert.That(kind,                  Is.Not.EqualTo(EVSEChange.None), "switching the EVSEs is a change");
+                    Assert.That(station.TryUpdateEVSEConfiguration(changed, _ => true, out var kind, out var error, out _), Is.True, error);
+                    Assert.That(kind,                  Is.Not.EqualTo(EVSEChange.None), "another power limit is a change");
                     Assert.That(station.OCPPv2_1Node,  Is.Not.SameAs(nodes[^1]),        "the nodes were built anew");
 
                 }
@@ -214,17 +214,17 @@ namespace cloud.charging.open.ChargingStation.Tests
                     Assert.That(station.OCPPv2_1Node.DNSClient,  Is.SameAs(station.DNSClient), "the OCPP 2.1 node has a DNS client of its own");
                 });
 
-                var switched = new JObject(
+                var changed = new JObject(
                                    new JProperty("evses", new JArray(
                                        station.EVSEs.Select(evse => {
                                            var json = evse.ToJSON();
-                                           json["operative"] = !evse.Operative;
+                                           json["maxPower_kW"] = evse.MaxPower_kW + 1;
                                            return json;
                                        })
                                    ))
                                );
 
-                Assert.That(station.TryUpdateEVSEConfiguration(switched, _ => true, out _, out var error, out _), Is.True, error);
+                Assert.That(station.TryUpdateEVSEConfiguration(changed, _ => true, out _, out var error, out _), Is.True, error);
 
                 Assert.That(station.OCPPv1_6Node.DNSClient, Is.SameAs(station.DNSClient), "the OCPP 1.6 node built anew has a DNS client of its own");
 

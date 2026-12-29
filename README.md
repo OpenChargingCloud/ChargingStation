@@ -756,7 +756,9 @@ third of four is a change to two of them.
 
 Saving rebuilds both OCPP nodes from the new list - 1.6 as connectors, 2.1 as
 EVSEs - so what the page shows and what a back end would be told are never two
-different things.
+different things. The back ends see the station hang up and connect again. A
+switch alone is told to the nodes there are, and nobody is hung up on - see
+[Out of service](#out-of-service).
 
 Each EVSE has a limit and so does each of its cables, and they are not the same
 number. An EVSE serves one vehicle at a time, so its limit is what the power
@@ -2017,8 +2019,7 @@ EVSE under repair into service as well.
 A switch is written to the configuration file before the answer goes, so it
 stays turned across a restart; where the file cannot be written, the answer is
 `Rejected` and nothing changed. Neither the OCPP nodes nor the connections are
-touched by it. (Saving the switch of an *EVSE* on the page still builds the nodes
-anew, as every other change to the list does.)
+touched by it, whoever turned the switch.
 
 ### Reservations
 
@@ -2090,8 +2091,9 @@ general use, which is the same kind of statement as taking one out of service,
 so it is the operator's.
 
 Reconfiguring the EVSEs rebuilds both OCPP nodes, and a new node starts knowing
-nothing - so what is charging and what is held is carried across. A corrected
-number or a switch is the same station and both survive; a change to the
+nothing - so what is charging and what is held is carried across. (A switch alone
+rebuilds nothing.) A corrected number is the same station and both survive; a
+change to the
 hardware is a different station, and a reservation for "EVSE 2" would afterwards
 be a promise about something else, so those are let go of and said so about in
 the log.
