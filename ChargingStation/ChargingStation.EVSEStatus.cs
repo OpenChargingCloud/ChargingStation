@@ -89,7 +89,7 @@ namespace cloud.charging.open.ChargingStation
 
             => Session is not null
                    ? EVSEStatus.Occupied
-                   : !EVSE.Operative || RestartOnceIdle is not null
+                   : !IsInService(EVSE) || RestartOnceIdle is not null
                          ? EVSEStatus.Inoperative
                          : Reservation is not null
                                ? EVSEStatus.Reserved
@@ -157,7 +157,7 @@ namespace cloud.charging.open.ChargingStation
                        return new EVSENow(
                                   EVSE:              evse,
                                   Status:            StatusOf(evse, session, ReservationJSON(evse.Id, now)),
-                                  Closing:           session is not null && !evse.Operative,
+                                  Closing:           session is not null && !IsInService(evse),
                                   Session:           session,
                                   Provider:          session is not null ? ProviderOf(session) : null,
                                   Power_kW:          power.Power_kW,
@@ -233,8 +233,8 @@ namespace cloud.charging.open.ChargingStation
                        new JProperty("label",              EVSE.PhysicalReference ?? EVSE.Id.ToString()),
                        new JProperty("physicalReference",  EVSE.PhysicalReference),
                        new JProperty("status",             StatusOf(EVSE, session, reservation).ToString().ToLowerInvariant()),
-                       new JProperty("operative",          EVSE.Operative),
-                       new JProperty("closing",            session is not null && !EVSE.Operative),
+                       new JProperty("operative",          IsInService(EVSE)),
+                       new JProperty("closing",            session is not null && !IsInService(EVSE)),
                        new JProperty("maxPower_kW",        EVSE.MaxPower_kW),
 
                        new JProperty("connectors",         new JArray(EVSE.Connectors.Select(connector => new JObject(

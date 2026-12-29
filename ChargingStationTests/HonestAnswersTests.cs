@@ -143,7 +143,7 @@ namespace cloud.charging.open.ChargingStation.Tests
 
         #endregion
 
-        #region (private) Ask(Action, Payload) / StatusOf(Answer) / OperativeOf(EVSE)
+        #region (private) Ask(Action, Payload) / StatusOf(Answer)
 
         /// <summary>
         /// What the station answers: a CALLRESULT or a CALLERROR.
@@ -168,10 +168,6 @@ namespace cloud.charging.open.ChargingStation.Tests
             => Answer[0].Value<Int32>() == 3
                    ? Answer[2]["status"]?.Value<String>()
                    : Answer[2].Value<String>();
-
-        private Boolean? OperativeOf(Byte EVSE)
-            => station!.EVSEConfigurationJSON()["evses"]!.
-                   First(evse => evse["id"]!.Value<Byte>() == EVSE)["operative"]?.Value<Boolean>();
 
         #endregion
 
@@ -280,53 +276,6 @@ namespace cloud.charging.open.ChargingStation.Tests
                 Assert.That(StatusOf(cache),                            Is.EqualTo("Rejected"),    cache.   ToString(Formatting.None));
                 Assert.That(list[2]["versionNumber"]?.Value<Int32>(),   Is.Zero,                   list.    ToString(Formatting.None));
                 Assert.That(StatusOf(reset),                            Is.EqualTo("Rejected"),    "one EVSE alone cannot be restarted");
-            });
-
-        }
-
-        #endregion
-
-        #region AChangeAvailability_IsAcceptedOnlyWhereItIsSoAlready(Version)
-
-        /// <summary>
-        /// EVSE 1 is in service, EVSE 2 is not, and OCPP changes neither: what is
-        /// so already is accepted, and everything else rejected - rather than
-        /// accepted, and the EVSE left as it was.
-        /// </summary>
-        [TestCase("2.1")]
-        [TestCase("1.6")]
-        public async Task AChangeAvailability_IsAcceptedOnlyWhereItIsSoAlready(String Version)
-        {
-
-            await Connected(Version);
-
-            async Task<String?> Change(Byte EVSE, String To)
-                => StatusOf(await Ask("ChangeAvailability",
-                                      Version == "1.6"
-                                          ? $$"""{ "connectorId": {{EVSE}}, "type": "{{To}}" }"""
-                                          : EVSE == 0
-                                                ? $$"""{ "operationalStatus": "{{To}}" }"""
-                                                : $$"""{ "operationalStatus": "{{To}}", "evse": { "id": {{EVSE}} } }"""));
-
-            var inServiceAlready     = await Change(1, "Operative");
-            var outOfServiceAlready  = await Change(2, "Inoperative");
-            var outOfService         = await Change(1, "Inoperative");
-            var intoService          = await Change(2, "Operative");
-            var allOfThem            = await Change(0, "Inoperative");
-            var noSuchEVSE           = await Change(9, "Operative");
-
-            Assert.Multiple(() => {
-
-                Assert.That(inServiceAlready,     Is.EqualTo("Accepted"));
-                Assert.That(outOfServiceAlready,  Is.EqualTo("Accepted"));
-                Assert.That(outOfService,         Is.EqualTo("Rejected"));
-                Assert.That(intoService,          Is.EqualTo("Rejected"));
-                Assert.That(allOfThem,            Is.EqualTo("Rejected"));
-                Assert.That(noSuchEVSE,           Is.EqualTo("Rejected"));
-
-                Assert.That(OperativeOf(1),       Is.True);
-                Assert.That(OperativeOf(2),       Is.False);
-
             });
 
         }

@@ -47,6 +47,9 @@ describe('what the EVSEs page says somebody may do short of what is fitted', () 
 
 let held: EVSEConfiguration;
 
+/** What the last list saved said of the station as a whole. */
+let sent: boolean | undefined;
+
 /** Refuses every change where told to. */
 let refuseChanges = false;
 
@@ -65,6 +68,7 @@ function anEVSE(id: number): EVSE {
 
 function aStation(): EVSEConfiguration {
     return {
+        operative:               true,
         evses:                   [ anEVSE(1), anEVSE(2) ],
         file:                    'chargingstation.json',
         maxEVSEs:                8,
@@ -82,8 +86,9 @@ function station({ method, path, body }: Asked): unknown {
         if (refuseChanges)
             return refused(400, "EVSE 1, connector 'sType2': a cable may not be configured for more (30 kW) than the EVSE feeding it (22 kW).");
         // A station takes what it takes: a tenth of a kW at the finest.
-        const { evses } = body as { evses: EVSE[] };
-        held = { ...held, evses: evses.map(evse => ({ ...evse, maxPower_kW: Math.round(evse.maxPower_kW * 10) / 10 })) };
+        const { evses, operative } = body as { evses: EVSE[]; operative?: boolean };
+        sent = operative;
+        held = { ...held, operative: operative ?? held.operative, evses: evses.map(evse => ({ ...evse, maxPower_kW: Math.round(evse.maxPower_kW * 10) / 10 })) };
         return held;
     }
 
@@ -214,6 +219,42 @@ describe('the EVSEs page', () => {
 
         assert.deepEqual(held.evses.map(evse => evse.evseId), [ 'DE*GEF*E2*1', null ]);
         assert.equal(fieldOf(root, 0, 'evseId').value, 'DE*GEF*E2*1', 'the field does not say what the station took');
+
+    });
+
+    it('takes the station out of service as a whole, and says nothing of it where nobody changed it', async () => {
+
+        const root    = await opened();
+        const station = () => root.querySelector<HTMLInputElement>('#station-operative')!;
+
+        type(fieldOf(root, 0, 'meterType'), 'Eastron');
+        root.querySelector<HTMLButtonElement>('#save')!.click();
+        await until(() => saved(root) && held.evses[0].meterType === 'Eastron', 'the list was not saved');
+
+        assert.equal(sent, undefined, 'a switch nobody turned was sent, and may undo what a back end did meanwhile');
+
+        station().click();
+        root.querySelector<HTMLButtonElement>('#save')!.click();
+        await until(() => saved(root) && !held.operative, 'the station was not taken out of service');
+
+        assert.equal(sent, false);
+        assert.equal(station().checked, false);
+        assert.deepEqual(held.evses.map(evse => evse.operative), [ true, true ], 'the switches of the EVSEs were turned as well');
+
+    });
+
+    it('puts the switch of the station back when the changes are discarded', async () => {
+
+        const root    = await opened();
+        const station = () => root.querySelector<HTMLInputElement>('#station-operative')!;
+
+        station().click();
+        assert.equal(root.querySelector<HTMLButtonElement>('#save')!.disabled, false, 'it cannot be saved');
+
+        root.querySelector<HTMLButtonElement>('#revert')!.click();
+        await until(() => root.querySelector<HTMLButtonElement>('#revert')!.disabled, 'the changes were not discarded');
+
+        assert.equal(station().checked, true);
 
     });
 

@@ -188,7 +188,7 @@ namespace cloud.charging.open.ChargingStation
 
             // Charging now, and not to be used again afterwards. The one thing
             // the person on this cable needs to know that nobody else does.
-            var closing = session is not null && !EVSE.Operative;
+            var closing = session is not null && !IsInService(EVSE);
 
             var reader  = Readers.FirstOrDefault(candidate => candidate.EVSEId == EVSE.Id && candidate.Enabled);
 
@@ -386,7 +386,7 @@ namespace cloud.charging.open.ChargingStation
             // Out of service turns a payment away for the same reason it turns a
             // card away - and an outlet on its way out of service is one nobody
             // new should be starting on.
-            if (!evse.Operative)
+            if (!IsInService(evse))
             {
                 Error = $"EVSE {EVSEId} is out of service.";
                 return false;
@@ -643,7 +643,7 @@ namespace cloud.charging.open.ChargingStation
             // already charging here. Whoever started a session has to be able to
             // end it, and an outlet does not stop being their way of doing that
             // because an operator ticked a box while they were away.
-            if (!evse.Operative && !sessions.ContainsKey(evse.Id))
+            if (!IsInService(evse) && !sessions.ContainsKey(evse.Id))
             {
                 Error = $"EVSE {evse.Id} is out of service.";
                 return false;

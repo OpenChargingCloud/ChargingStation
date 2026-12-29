@@ -16,6 +16,10 @@ import { html, nothing, render, repeat } from '@node/view';
  * third of four is a change to two of them. The page renumbers what is left
  * and sends the lot.
  *
+ * Above them is the switch of the station as a whole, which a back end turns
+ * with a ChangeAvailability too: with it off, nobody can charge at any EVSE,
+ * whatever its own switch says.
+ *
  * Saving rebuilds the OCPP nodes from the new list, so what this page shows and
  * what a back end would be told about this station are never two different
  * things. No restart is owed.
@@ -53,6 +57,9 @@ export const evsesPage: Page = {
 
         /** What is on screen: the saved list until somebody changes it. */
         let draft: EVSE[] = [];
+
+        /** Whether the station is to be in service as a whole. */
+        let operative = true;
 
         /** Whether the draft differs from what was last saved. */
         let dirty = false;
@@ -98,7 +105,7 @@ export const evsesPage: Page = {
             // A different number of them is a different station, and there is
             // nothing to compare switch by switch: the lists do not line up.
             if (saved.length !== draft.length)
-                return { hardware: true, powerLimits: false, availability: false };
+                return { hardware: true, powerLimits: false, availability: operative !== configuration?.operative };
 
             return {
 
@@ -126,7 +133,8 @@ export const evsesPage: Page = {
 
                 }),
 
-                availability: draft.some((evse, index) => evse.operative !== saved[index].operative)
+                availability: operative !== configuration?.operative ||
+                              draft.some((evse, index) => evse.operative !== saved[index].operative)
 
             };
 
@@ -189,6 +197,23 @@ export const evsesPage: Page = {
                         installed.
                     </div>
                 `: nothing}
+
+                <section class="card" id="station-availability">
+                    <h2><i class="fa-solid fa-charging-station"></i> This charging station</h2>
+                    <div class="form-stack">
+                        <label class="checkbox">
+                            <input type="checkbox" id="station-operative"
+                                   ?checked=${operative} ?disabled=${!mayChangeAvailability}
+                                   @change=${(event: Event) => typed(() => { operative = (event.target as HTMLInputElement).checked; })} />
+                            Operative
+                            <span class="hint">
+                                Out of service as a whole, no vehicle is served by any of its EVSEs, and one that is
+                                charging charges to the end. A back end may turn this switch too. In service again,
+                                an EVSE that is inoperative by itself stays so.
+                            </span>
+                        </label>
+                    </div>
+                </section>
 
                 <datalist id="connector-types">
                     ${current.connectorTypes.map(type => html`<option value="${type}"></option>`)}
@@ -410,7 +435,7 @@ export const evsesPage: Page = {
          * was put back to what the station has, the fields go with it.
          */
         function fieldsAsDrawn(): void {
-            content.querySelectorAll<HTMLInputElement>('#evses input').forEach(input => {
+            content.querySelectorAll<HTMLInputElement>('#evses input, #station-operative').forEach(input => {
                 if (input.type === 'checkbox')
                     input.checked = input.defaultChecked;
                 else
@@ -479,8 +504,9 @@ export const evsesPage: Page = {
         }
 
         function revert(): void {
-            draft = clone(configuration!.evses);
-            dirty = false;
+            draft     = clone(configuration!.evses);
+            operative = configuration!.operative;
+            dirty     = false;
             draw();
             fieldsAsDrawn();
         }
@@ -495,7 +521,7 @@ export const evsesPage: Page = {
 
             try
             {
-                configuration = await whileSaving(content, note, () => api.evses.save(draft));
+                configuration = await whileSaving(content, note, () => api.evses.save(draft, operative === configuration?.operative ? undefined : operative));
 
                 if (cancelled)
                     return;
@@ -507,6 +533,7 @@ export const evsesPage: Page = {
                 const before  = draft;
 
                 draft         = clone(configuration.evses);
+                operative     = configuration.operative;
                 dirty         = false;
 
                 draft.forEach((evse, index) => {
@@ -549,6 +576,7 @@ export const evsesPage: Page = {
 
                 configuration = loaded;
                 draft         = clone(loaded.evses);
+                operative     = loaded.operative;
                 dirty         = false;
 
                 draw();

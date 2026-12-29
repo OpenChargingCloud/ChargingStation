@@ -124,8 +124,7 @@ namespace cloud.charging.open.ChargingStation
 
         /// <summary>
         /// Refuse, at both new OCPP nodes, what this station does not do, and
-        /// answer what a node can only guess at: whether an EVSE is in service,
-        /// and what became of a transaction.
+        /// answer what a node can only guess at: what became of a transaction.
         /// </summary>
         private void AttachWhatIsNotSupported(OCPPv1_6.TestChargePointNode         ChargePoint,
                                               OCPPv2_1.CS.TestChargingStationNode  ChargingStation)
@@ -133,44 +132,6 @@ namespace cloud.charging.open.ChargingStation
 
             ChargePoint.    OCPP.IN.NotSupportedHere = (connection, action, payload) => NotSupported16.GetValueOrDefault(action);
             ChargingStation.OCPP.IN.NotSupportedHere = (connection, action, payload) => NotSupported21.GetValueOrDefault(action);
-
-            // The connector of OCPP 1.6 is the EVSE, and 0 all of them.
-            ChargePoint.OnChangeAvailabilityByOwner = (request, cancellationToken) =>
-
-                Task.FromResult<OCPPv1_6.CP.ChangeAvailabilityResponse?>(
-                    new OCPPv1_6.CP.ChangeAvailabilityResponse(
-                        request,
-                        IsAlready(request.ConnectorId.Value == 0 ? null : request.ConnectorId.Value,
-                                  null,
-                                  request.Availability == OCPPv1_6.Availabilities.Operative,
-                                  "1.6",
-                                  out _)
-                            ? OCPPv1_6.AvailabilityStatus.Accepted
-                            : OCPPv1_6.AvailabilityStatus.Rejected
-                    )
-                );
-
-            ChargingStation.OnChangeAvailabilityByOwner = (request, cancellationToken) => {
-
-                var isAlready = IsAlready(request.EVSE?.Id.Value,
-                                          request.EVSE?.ConnectorId?.Value,
-                                          request.OperationalStatus == OCPPv2_1.OperationalStatus.Operative,
-                                          "2.1",
-                                          out var why);
-
-                return Task.FromResult<OCPPv2_1.CS.ChangeAvailabilityResponse?>(
-                           new OCPPv2_1.CS.ChangeAvailabilityResponse(
-                               request,
-                               isAlready
-                                   ? OCPPv2_1.ChangeAvailabilityStatus.Accepted
-                                   : OCPPv2_1.ChangeAvailabilityStatus.Rejected,
-                               isAlready
-                                   ? null
-                                   : new OCPPv2_1.StatusInfo("UnsupportedRequest", why)
-                           )
-                       );
-
-            };
 
             ChargingStation.OnGetTransactionStatusByOwner = (request, cancellationToken) => {
 
@@ -188,58 +149,6 @@ namespace cloud.charging.open.ChargingStation
                        );
 
             };
-
-        }
-
-        #endregion
-
-        #region (private) IsAlready(EVSEId, ConnectorId, Operative, Version, out Why)
-
-        /// <summary>
-        /// Whether what a ChangeAvailability asks for is so already: then it is
-        /// accepted, as OCPP says (G03.FR.03). Otherwise it is rejected: an EVSE
-        /// goes out of service on the page of the EVSEs, and no back end does it.
-        /// </summary>
-        /// <remarks>
-        /// Not done over OCPP yet: a change of the EVSEs builds the OCPP nodes
-        /// anew and hangs up every connection, the one the request came over
-        /// among them, and OCPP keeps what a station, an EVSE and a connector
-        /// were set to apart, where this station has one switch per EVSE.
-        /// </remarks>
-        /// <param name="EVSEId">The EVSE, or null for all of them.</param>
-        /// <param name="ConnectorId">One of its connectors, or null for all of them.</param>
-        /// <param name="Operative">Whether it is to be in service, or out of it.</param>
-        /// <param name="Version">Of OCPP, for the log.</param>
-        /// <param name="Why">Why it is rejected, where it is.</param>
-        private Boolean IsAlready(UInt64?      EVSEId,
-                                  UInt64?      ConnectorId,
-                                  Boolean      Operative,
-                                  String       Version,
-                                  out String?  Why)
-        {
-
-            var asked = EVSEId.HasValue
-                            ? EVSEs.Where(evse => evse.Id == EVSEId.Value).ToArray()
-                            : [.. EVSEs];
-
-            Why = asked.Length == 0
-
-                      ? EVSEId.HasValue
-                            ? $"This charging station has no EVSE {EVSEId}."
-                            : "This charging station has no EVSE."
-
-                      : ConnectorId.HasValue && (ConnectorId.Value == 0 || ConnectorId.Value > (UInt64) asked[0].Connectors.Count)
-
-                            ? $"EVSE {EVSEId} has no connector {ConnectorId}."
-
-                            : asked.All(evse => evse.Operative == Operative)
-                                  ? null
-                                  : "An EVSE of this charging station is taken out of service, and into it, on its own page of the EVSEs, and not over OCPP.";
-
-            if (Why is not null)
-                Log.Notice($"A ChangeAvailability over OCPP {Version} asked to take {(EVSEId.HasValue ? $"EVSE {EVSEId}" : "this charging station")} {(Operative ? "into" : "out of")} service, and was rejected: {Why}", "evses", "ocpp");
-
-            return Why is null;
 
         }
 

@@ -69,6 +69,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
     /// <param name="OCPPServer">Whether a CSMS or a local controller may connect to this station, and on which ports.</param>
     /// <param name="MeterValues">What the owner of a transaction is told of the meter while the transaction runs.</param>
     /// <param name="Tickets">What the operator takes of an EMSP's charging tickets at the most, when this station starts a charge on one by itself.</param>
+    /// <param name="Availability">Whether this station is in service as a whole.</param>
     public sealed record StationConfiguration(PowerConfiguration?                      Power          = null,
                                               IReadOnlyList<EVSEConfig>?               EVSEs          = null,
                                               IReadOnlyList<CalibrationCertificate>?   Calibration    = null,
@@ -82,7 +83,8 @@ namespace cloud.charging.open.ChargingStation.Configuration
                                               CommissioningConfiguration?              Commissioning  = null,
                                               WebSocketServerConfiguration?                 OCPPServer     = null,
                                               MeterValuesConfiguration?                MeterValues    = null,
-                                              TicketsConfiguration?                    Tickets        = null)
+                                              TicketsConfiguration?                    Tickets        = null,
+                                              AvailabilityConfiguration?               Availability   = null)
     {
 
         #region Data
@@ -113,7 +115,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
             => Power is null && EVSEs is null && Calibration is null && RFID is null &&
                Operator is null && WebPayments is null && Display is null && V2G is null && Meters is null &&
                Nameplate is null && Commissioning is null && OCPPServer is null && MeterValues is null &&
-               Tickets is null;
+               Tickets is null && Availability is null;
 
         #endregion
 
@@ -352,6 +354,26 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
+            #region Availability
+
+            AvailabilityConfiguration? availability = null;
+
+            if (JSON[AvailabilityConfiguration.SectionName] is JToken availabilityToken && availabilityToken.Type != JTokenType.Null)
+            {
+
+                if (availabilityToken is not JObject availabilityJSON)
+                {
+                    Error = $"'{AvailabilityConfiguration.SectionName}' must be a JSON object.";
+                    return false;
+                }
+
+                if (!AvailabilityConfiguration.TryParse(availabilityJSON, out availability, out Error))
+                    return false;
+
+            }
+
+            #endregion
+
             #region Nameplate
 
             NameplateConfiguration? nameplate = null;
@@ -412,7 +434,7 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             #endregion
 
-            Configuration = new StationConfiguration(power, evses, calibration, rfid, stationOperator, webPayments, display, v2g, meters, nameplate, commissioning, ocppServer, meterValues, tickets);
+            Configuration = new StationConfiguration(power, evses, calibration, rfid, stationOperator, webPayments, display, v2g, meters, nameplate, commissioning, ocppServer, meterValues, tickets, availability);
             return true;
 
         }
@@ -434,6 +456,9 @@ namespace cloud.charging.open.ChargingStation.Configuration
 
             if (Display is not null)
                 json.Add(DisplayConfiguration.SectionName, Display.ToJSON());
+
+            if (Availability is not null)
+                json.Add(AvailabilityConfiguration.SectionName,  Availability.ToJSON());
 
             if (EVSEs is not null)
                 json.Add(EVSEsSectionName,                new JArray(EVSEs.OrderBy(evse => evse.Id).

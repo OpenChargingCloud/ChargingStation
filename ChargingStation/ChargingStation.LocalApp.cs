@@ -154,7 +154,7 @@ namespace cloud.charging.open.ChargingStation
 
             Refusal = LocalAppRefusal.Busy;
 
-            if (!evse.Operative)
+            if (!IsInService(evse))
             {
                 Error = $"EVSE {evse.Id} is out of service.";
                 return false;

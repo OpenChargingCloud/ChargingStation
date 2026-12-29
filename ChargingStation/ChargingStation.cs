@@ -695,6 +695,8 @@ namespace cloud.charging.open.ChargingStation
 
             #region The EVSEs this station has
 
+            this.IsOperative = configuration.Availability?.Operative ?? true;
+
             this.EVSEs = configuration.EVSEs
                              ?? EVSEs?.OrderBy(evse => evse.Id).ToArray()
                              ?? [ EVSEConfig.Default(1) ];
@@ -703,6 +705,12 @@ namespace cloud.charging.open.ChargingStation
                 $"{this.EVSEs.Count} EVSE(s): {String.Join("; ", this.EVSEs)}.",
                 "evse", "config"
             );
+
+            if (!IsOperative)
+                this.Log.Notice(
+                    "This charging station is out of service as a whole: nobody can charge at any of its EVSEs.",
+                    "evse", "config"
+                );
 
             LogCustomConnectorTypes(this.EVSEs);
 

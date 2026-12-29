@@ -239,7 +239,9 @@ namespace cloud.charging.open.ChargingStation
                             OCPPv2_1.ReservationStatus.Occupied     => evseId.HasValue
                                                                           ? $"EVSE {evseId.Value.Value} is charging or already held for somebody else."
                                                                           : "Every EVSE of this station is charging or already held.",
-                            OCPPv2_1.ReservationStatus.Unavailable  => $"EVSE {evseId?.Value} is out of service.",
+                            OCPPv2_1.ReservationStatus.Unavailable  => evseId.HasValue
+                                                                          ? $"EVSE {evseId.Value.Value} is out of service."
+                                                                          : "Every EVSE of this station is out of service.",
                             OCPPv2_1.ReservationStatus.Faulted      => "This station cannot hold an outlet right now.",
                             _                                       => "This station will not hold that outlet."
                         };
@@ -322,7 +324,7 @@ namespace cloud.charging.open.ChargingStation
                    new JProperty("evses",         new JArray(EVSEs.Select(evse => new JObject(
                                                       new JProperty("id",          evse.Id),
                                                       new JProperty("label",       evse.PhysicalReference),
-                                                      new JProperty("operative",   evse.Operative),
+                                                      new JProperty("operative",   IsInService(evse)),
                                                       new JProperty("charging",    sessions.ContainsKey(evse.Id))
                                                   )))),
 

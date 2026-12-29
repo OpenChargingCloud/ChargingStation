@@ -77,7 +77,7 @@ namespace cloud.charging.open.ChargingStation
 
             => sessions.ContainsKey(EVSE.Id)
                    ? OCPPv2_1.MessageState.Charging
-                   : !EVSE.Operative
+                   : !IsInService(EVSE)
                          ? OCPPv2_1.MessageState.Unavailable
                          : OCPPv2_1.MessageState.Idle;
 
@@ -95,7 +95,7 @@ namespace cloud.charging.open.ChargingStation
 
             => EVSEs.Any(evse => sessions.ContainsKey(evse.Id))
                    ? OCPPv2_1.MessageState.Charging
-                   : EVSEs.All(evse => !evse.Operative)
+                   : EVSEs.All(evse => !IsInService(evse))
                          ? OCPPv2_1.MessageState.Unavailable
                          : OCPPv2_1.MessageState.Idle;
 

@@ -475,6 +475,8 @@ export interface SentAgain {
 
 /** The EVSEs of this station, and what may be plugged into one. */
 export interface EVSEConfiguration {
+    /** Whether the station is in service as a whole; each EVSE has a switch of its own. */
+    operative:               boolean;
     evses:                   EVSE[];
     file:                    string;
     maxEVSEs:                number;
@@ -1009,8 +1011,13 @@ export const api = {
          * station works that out by comparing what it is sent with what it has
          * - so a 403 here can arrive for a request that a moment ago would have
          * gone through.
+         *
+         * Whether the station is in service as a whole goes along only where
+         * somebody changed it: a back end may have turned that switch since
+         * the page was opened.
          */
-        save:  (evses: EVSE[])  => request<EVSEConfiguration>('PUT', '/configuration/evses', { evses }),
+        save:  (evses: EVSE[], operative?: boolean) => request<EVSEConfiguration>('PUT', '/configuration/evses',
+                                                                                  operative === undefined ? { evses } : { operative, evses }),
 
         /**
          * How each EVSE stands right now - once, when the EVSEs page opens:

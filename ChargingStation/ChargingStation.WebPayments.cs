@@ -468,7 +468,7 @@ namespace cloud.charging.open.ChargingStation
 
             var reservation = cs02.ReservationOf(OCPPv2_1.EVSE_Id.Parse(evseId));
 
-            Why = !evse.Operative
+            Why = !IsInService(evse)
                       ? $"EVSE {evseId} is out of service."
                       : WhyNoSessionStarts() is String notNow
                             ? notNow

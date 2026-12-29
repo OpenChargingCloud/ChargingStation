@@ -1058,6 +1058,10 @@ namespace cloud.charging.open.ChargingStation
 
             => new (
 
+                   // Whether the station is in service as a whole; each EVSE
+                   // has a switch of its own below.
+                   new JProperty("operative",               IsOperative),
+
                    new JProperty("evses",                   new JArray(EVSEs.Select(evse => evse.ToJSON()))),
 
                    new JProperty("maxEVSEs",                EVSEConfig.MaxEVSEs),
@@ -1128,6 +1132,10 @@ namespace cloud.charging.open.ChargingStation
         /// goodbye to: the old nodes hang up and are stopped, and what this
         /// station connects to is connected to again through the new ones - see
         /// ConnectAgain. A CSMS sees the connection close and come back.
+        ///
+        /// Beside the list, "operative" takes the station as a whole out of
+        /// service or into it; left out, it stays as it is. Where nothing else
+        /// changed, no node is built anew - see ChargingStation.Availability.cs.
         /// </remarks>
         /// <param name="JSON">The new list.</param>
         /// <param name="IsAllowed">Asked with the kind of change this turns out to be.</param>
@@ -1174,12 +1182,23 @@ namespace cloud.charging.open.ChargingStation
             if (!EVSEConfig.TryParseList(array, out var evses, out Error))
                 return false;
 
+            if (JSON["operative"] is JToken token && token.Type is not (JTokenType.Boolean or JTokenType.Null))
+            {
+                Error = "'operative' is true or false: whether this station is in service as a whole.";
+                return false;
+            }
+
             reconfigureLock.Wait();
 
             try
             {
 
-                Change = ClassifyEVSEChange(evses);
+                var station     = JSON.Value<Boolean?>("operative") ?? IsOperative;
+                var evseChange  = ClassifyEVSEChange(evses);
+
+                Change = station == IsOperative
+                             ? evseChange
+                             : evseChange | EVSEChange.Availability;
 
                 if (Change == EVSEChange.None)
                     return true;
@@ -1190,6 +1209,17 @@ namespace cloud.charging.open.ChargingStation
                     Error      = $"This changes the {Describe(Change)} of this station.";
                     return false;
                 }
+
+                // The switch of the station, and first: it needs no new
+                // nodes, and those built below are told it.
+                if (station != IsOperative && !TryTurnTheSwitches(station, EVSEs, "the page of the EVSEs", out Error))
+                {
+                    NotSaved = true;
+                    return false;
+                }
+
+                if (evseChange == EVSEChange.None)
+                    return true;
 
                 // Everything this refuses is the file's: read, replaced, written.
                 if (!ConfigFile.TryReplaceSection(
@@ -1210,7 +1240,7 @@ namespace cloud.charging.open.ChargingStation
 
                 try
                 {
-                    (old16, old21) = RebuildTheOCPPNodes(Change);
+                    (old16, old21) = RebuildTheOCPPNodes(evseChange);
                 }
                 catch (Exception e)
                 {
@@ -1233,9 +1263,9 @@ namespace cloud.charging.open.ChargingStation
                 }
 
                 Log.Notice(
-                    Change.HasFlag(EVSEChange.Hardware)
+                    evseChange.HasFlag(EVSEChange.Hardware)
                         ? $"EVSE configuration changed: {evses.Count} EVSE(s) - {String.Join("; ", evses)}."
-                        : $"EVSE {Describe(Change)} changed: {String.Join("; ", evses)}.",
+                        : $"EVSE {Describe(evseChange)} changed: {String.Join("; ", evses)}.",
                     "evse", "config"
                 );
 
@@ -1733,7 +1763,7 @@ namespace cloud.charging.open.ChargingStation
                     // Out of service from now on for everybody else, and for
                     // this car when it unplugs. Said out loud because it is the
                     // one thing about the change that does not happen at once.
-                    if (!evse.Operative)
+                    if (!IsInService(evse))
                         Log.Notice(
                             $"EVSE {evseId} goes out of service when the session on it ends: {sessions[evseId]}. " +
                             "Taking an EVSE out of service does not stop a car that is already charging.",
@@ -1760,7 +1790,7 @@ namespace cloud.charging.open.ChargingStation
                 }
 
                 if (reservation.EVSEId.HasValue &&
-                    !EVSEs.Any(evse => evse.Id == reservation.EVSEId.Value.Value && evse.Operative))
+                    !EVSEs.Any(evse => evse.Id == reservation.EVSEId.Value.Value && IsInService(evse)))
                 {
                     Log.Notice(
                         $"The reservation {reservation.Id} at EVSE {reservation.EVSEId.Value.Value} was let go: " +
@@ -1963,6 +1993,11 @@ namespace cloud.charging.open.ChargingStation
             // ChargingStation.Unlock.cs and ChargingStation.Reports.cs.
             AttachUnlock (chargePoint, chargingStation);
             AttachReports(chargePoint, chargingStation);
+
+            // And what is in service, which a CSMS may change - see
+            // ChargingStation.Availability.cs.
+            AttachAvailability (chargePoint, chargingStation);
+            TellWhatIsInService(chargePoint, chargingStation, EVSEs);
 
             // And what this station does not do, whatever its nodes would say
             // to it - see ChargingStation.NotSupported.cs.

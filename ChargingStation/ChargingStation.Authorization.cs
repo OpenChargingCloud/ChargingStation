@@ -276,7 +276,7 @@ namespace cloud.charging.open.ChargingStation
 
             if (TryReadCard   (ReaderId, UID,    out var token, out var reader, out _) &&
                 TryResolveEVSE(reader,   EVSEId, out var evse,                  out _) &&
-                evse.Operative &&
+                IsInService(evse) &&
                 !sessions.ContainsKey(evse.Id))
             {
 
@@ -321,7 +321,7 @@ namespace cloud.charging.open.ChargingStation
                 var evseId = EVSEId ?? (EVSEs.Count == 1 ? (Byte?) EVSEs.First().Id : null);
                 var evse   = EVSEs.FirstOrDefault(candidate => candidate.Id == evseId);
 
-                if (evse is { Operative: true } && !sessions.ContainsKey(evse.Id))
+                if (evse is not null && IsInService(evse) && !sessions.ContainsKey(evse.Id))
                 {
 
                     var (authorization, why) = await AuthorizeAtTheBackEnd(token, CancellationToken);

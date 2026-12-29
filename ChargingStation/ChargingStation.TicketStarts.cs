@@ -238,7 +238,7 @@ namespace cloud.charging.open.ChargingStation
             var idToken      = new OCPPv2_1.IdToken(decision.IdToken!, OCPPv2_1.IdTokenType.ChargingTicket);
             var reservation  = cs02.ReservationOf(OCPPv2_1.EVSE_Id.Parse(evse.Id));
 
-            var busy         = !evse.Operative
+            var busy         = !IsInService(evse)
                                    ? $"EVSE {evse.Id} is out of service."
                                    : WhyNoSessionStarts() is String notNow
                                          ? notNow

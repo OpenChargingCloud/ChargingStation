@@ -346,6 +346,7 @@ Everything this station can be told in writing lives in one file,
   "power": { "uplinkPowerLimit_kW": 55 },
   "evses": [ { "id": 1, "maxPower_kW": 22,
                "connectors": [ { "id": 1, "type": "sType2", "maxPower_kW": 22 } ] } ],
+  "availability": { "operative": true },
   "calibration": [ { "id": "meter-evse-1", "pem": "-----BEGIN CERTIFICATE-----\n..." } ],
   "rfid":  [ { "id": "reader-a", "kind": "PC/SC", "evse": 1, "enabled": true } ],
   "operator": { "name": "Stadtwerke Musterstadt",
@@ -1230,10 +1231,9 @@ Answered in the words the message has for it:
 
 - **`GetChargingProfiles`** `NoProfiles`, **`ClearChargingProfile`** `Unknown` and
   **`ClearCache`** `Rejected`: there is no profile and no cache.
-- **`ChangeAvailability`** `Accepted` where the EVSE is in that state already, and
-  `Rejected` otherwise. An EVSE is taken out of service where the EVSEs are
-  configured, on the page or over its API; over OCPP it would mean building both
-  OCPP nodes anew, and with it hanging up on the back end that asked.
+- **`ChangeAvailability`** of one connector of an EVSE that has several
+  `Rejected`: they are in service and out of it together - see
+  [Out of service](#out-of-service).
 - **`Reset`** of one EVSE `Rejected`: the station restarts as a whole.
 - **`GetTransactionStatus`** says of a transaction whether it is going on, and
   whether messages of it still wait - of one the station does not know, that
@@ -1991,6 +1991,35 @@ no write on that port at all, and the refusal is by what the reader is rather
 than by who is asking - which is the only kind of rule that holds where there is
 no sign-in.
 
+### Out of service
+
+There are two switches, and somebody can charge where both are on: one for the
+station as a whole (`"availability": { "operative": false }`) and one for each
+EVSE (`"operative": false` in `evses`). The page of the EVSEs turns both, and so
+does a back end whose rights include `availability`, with a
+`ChangeAvailability`:
+
+| asked for | turned |
+|---|---|
+| OCPP 2.1, no EVSE | the switch of the station |
+| OCPP 2.1, an EVSE | the switch of that EVSE |
+| OCPP 2.1, the only connector of an EVSE | the switch of that EVSE |
+| OCPP 2.1, one connector of several | none: `Rejected` |
+| OCPP 1.6, connector `n` | the switch of EVSE `n` |
+| OCPP 1.6, connector `0` | the switch of the station and that of every EVSE |
+
+The switch of the station is kept apart because OCPP 2.1 wants it so: a back end
+that takes the station out of service for a night and into it again leaves an
+EVSE out of service that somebody is repairing. OCPP 1.6 does not: its connector
+`0` is "the charge point and all its connectors", and `Operative` there puts the
+EVSE under repair into service as well.
+
+A switch is written to the configuration file before the answer goes, so it
+stays turned across a restart; where the file cannot be written, the answer is
+`Rejected` and nothing changed. Neither the OCPP nodes nor the connections are
+touched by it. (Saving the switch of an *EVSE* on the page still builds the nodes
+anew, as every other change to the list does.)
+
 ### Reservations
 
 `reserved` on the display is OCPP's: a `ReserveNow` makes it, a
@@ -2011,9 +2040,7 @@ a promise this station can no longer keep - and wrong for a session, which is
 not a promise but a car on a cable. OCPP says the same thing in its own words:
 a `ChangeAvailability` arriving during a transaction is answered `Scheduled`
 and takes effect when that transaction ends. And it is what an operator means
-when they tick the box the evening before the work. (The box is the way to do
-it: the message itself is not carried out by this station yet, see "What the
-station says no to".)
+when they tick the box the evening before the work.
 
 So it now takes effect in three steps. At once: no new session, no new
 reservation, and every reservation that was held for later is let go of, out
