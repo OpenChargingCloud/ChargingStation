@@ -202,7 +202,10 @@ namespace cloud.charging.open.ChargingStation.Tests
         /// SSH peer of the station (section 7.2): a name server may be given
         /// SSHConnection Shared with that host as its Address before the
         /// connection was ever made - a station that starts cold has its
-        /// names over that connection first. Another host is refused.
+        /// names over that connection first. Another host is refused, and so
+        /// is this one as long as no name server answers for its name: over
+        /// its own connection it would not resolve, and nobody said that it
+        /// does not resolve as things are.
         /// </summary>
         [Test]
         public async Task AConnectionOfOCPPOverSSHIsAnSSHPeerANameServerMayShare_BeforeItWasConnected()
@@ -224,11 +227,38 @@ namespace cloud.charging.open.ChargingStation.Tests
                                     ("lc", "Transport",      "SSH"),
                                     ("lc", "SSHConnection",  "Shared"));
 
-            var shared  = await Set(OCPPv2_1.DataConsistencyModel.ACID,
-                                    (null, "Servers",        "plain,lc"),
-                                    ("lc", "Address",        "lc.example"),
-                                    ("lc", "Transport",      "SSH"),
-                                    ("lc", "SSHConnection",  "Shared"));
+            Task<OCPPv2_1.SetVariableResult[]> Share()
+                => Set(OCPPv2_1.DataConsistencyModel.ACID,
+                       (null, "Servers",        "plain,lc"),
+                       ("lc", "Address",        "lc.example"),
+                       ("lc", "Transport",      "SSH"),
+                       ("lc", "SSHConnection",  "Shared"));
+
+            var unknown = await Share();
+
+            // The name server the connection to lc.example is made by.
+            dns         = new DNSServer(
+                              new AuthoritativeDNSRequestHandler(
+                                  new InMemoryDNSZone().
+                                      AddZoneFileString("lc.example. 300 IN A 192.0.2.10", Origin: DomainName.Parse("example."))
+                              ),
+                              new DNSServerOptions {
+                                  EnableUDPUnicast    = false,
+                                  EnableUDPMulticast  = false,
+                                  EnableTCPUnicast    = true,
+                                  TCPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0))
+                              }
+                          );
+
+            await dns.Start();
+
+            Assert.That(station.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                            { "servers": [ { "id": "plain", "address": "127.0.0.1", "port": {{dns.ActiveTCPUnicastSocket!.Value.Port.ToUInt16()}}, "transport": "TCP" } ] }
+                            """), out error),
+                        Is.True,
+                        error);
+
+            var shared  = await Share();
 
             Assert.Multiple(() => {
 
@@ -240,6 +270,9 @@ namespace cloud.charging.open.ChargingStation.Tests
                                   Select(result => result.AttributeStatusInfo?.ReasonCode),
                                                                              Is.All.EqualTo("InvalidValue"), Said(other));
                 Assert.That(other.Select(result => result.AttributeStatus),  Has.None.EqualTo(OCPPv2_1.SetVariableStatus.Accepted));
+
+                Assert.That(unknown.Select(result => result.AttributeStatusInfo?.ReasonCode),
+                                                                             Is.All.EqualTo("CSMSUnreachable"), Said(unknown));
 
                 Assert.That(shared.Select(result => result.AttributeStatus), Is.All.EqualTo(OCPPv2_1.SetVariableStatus.Accepted), Said(shared));
                 Assert.That(((JArray) station.DNSConfigurationJSON()["servers"]!).OfType<JObject>().Single(server => server.Value<String>("id") == "lc")["ssh"]?["connection"]?.Value<String>(),
