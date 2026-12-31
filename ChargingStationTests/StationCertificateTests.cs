@@ -34,6 +34,8 @@ using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
+using OCPPC = cloud.charging.open.protocols.OCPP;
+
 #endregion
 
 namespace cloud.charging.open.ChargingStation.Tests
@@ -212,6 +214,13 @@ namespace cloud.charging.open.ChargingStation.Tests
                 return [];
 
             }
+
+            /// <summary>
+            /// Ask over the connection that is there now: a station that comes
+            /// back registers no second time, and says nothing on it by itself.
+            /// </summary>
+            public void AsksOverTheConnectionThereIsNow()
+                => latest = Server.WebSocketConnections.Single();
 
             /// <summary>
             /// End the connection the station last said something on, as a
@@ -1162,6 +1171,88 @@ namespace cloud.charging.open.ChargingStation.Tests
                             Is.EquivalentTo(order),
                             said);
 
+            });
+
+        }
+
+        #endregion
+
+        #region DeleteCertificate_LeavesTheRootItsCSMSIsBelievedThrough(Version)
+
+        /// <summary>
+        /// A CSMS cannot saw off the branch it sits on: the root this station
+        /// believes it through is not deleted while no other root vouches for
+        /// it. Once the next one is installed, and the CSMS shows a certificate
+        /// of it, the old one goes.
+        /// </summary>
+        [TestCase("2.1")]
+        [TestCase("1.6")]
+        public async Task DeleteCertificate_LeavesTheRootItsCSMSIsBelievedThrough(String Version)
+        {
+
+            var type              = Version == "2.1" ? "CSMSRootCertificate" : "CentralSystemRootCertificate";
+            var (connection, _, _) = await Connected(Version: Version);
+
+            Assert.That(station!.Certificates.SetUsages(IdOf(ca), [ ChargingStation.OCPPCertificateUsage ], out _, out var error),
+                        Is.True, error);
+
+            async Task<JObject> Delete(X509Certificate2 Root)
+            {
+
+                var hashes = OCPPC.CertificateHashes.Of(Root);
+
+                return await csms!.Ask("DeleteCertificate", new JObject(new JProperty("certificateHashData", new JObject(
+                                                                new JProperty("hashAlgorithm",   "SHA256"),
+                                                                new JProperty("issuerNameHash",  hashes.IssuerNameHash),
+                                                                new JProperty("issuerKeyHash",   hashes.IssuerKeyHash),
+                                                                new JProperty("serialNumber",    hashes.SerialNumber)
+                                                            ))));
+
+            }
+
+            Boolean InTheStore(X509Certificate2 Root)
+                => station!.Certificates.ByKind(CertificateKind.TLSRoot).Any(entry => entry.Id == IdOf(Root));
+
+            var refused           = await Delete(ca);
+
+            // Long enough for a connection to be let go of, were its root gone.
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            Assert.Multiple(() => {
+                Assert.That(refused["status"]?.Value<String>(),  Is.EqualTo("Failed"),  refused.ToString(Formatting.None));
+                Assert.That(InTheStore(ca),                      Is.True);
+                Assert.That(IsConnected(connection),             Is.True,               "the CSMS cut itself off");
+                if (Version == "2.1")
+                    Assert.That(refused["statusInfo"]?["reasonCode"]?.Value<String>(),  Is.EqualTo("CSMSUntrusted"),  refused.ToString(Formatting.None));
+            });
+
+            // The next root, and the CSMS moves to it.
+            var installed         = await csms!.Ask("InstallCertificate", new JObject(
+                                                                             new JProperty("certificateType",  type),
+                                                                             new JProperty("certificate",      otherCA.ExportCertificatePem())
+                                                                         ));
+
+            Assert.That(installed["status"]?.Value<String>(),  Is.EqualTo("Accepted"),  installed.ToString(Formatting.None));
+
+            var shown             = csms.Shown.Length;
+
+            csms.Certificate      = Leaf(otherCA, csmsKey);
+            await csms.Drop();
+
+            await Until(() => csms.Shown.Length > shown && IsConnected(connection) && csms.Server.WebSocketConnections.Count() == 1,
+                        "Being connected to again with a certificate of its next CA", () => WhatHappened);
+
+            csms.AsksOverTheConnectionThereIsNow();
+
+            var deleted           = await Delete(ca);
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            Assert.Multiple(() => {
+                Assert.That(deleted["status"]?.Value<String>(),  Is.EqualTo("Accepted"),  deleted.ToString(Formatting.None));
+                Assert.That(InTheStore(ca),                      Is.False);
+                Assert.That(InTheStore(otherCA),                 Is.True);
+                Assert.That(IsConnected(connection),             Is.True,                 "the root before took the connection along");
             });
 
         }
